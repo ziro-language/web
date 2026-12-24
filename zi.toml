@@ -1,0 +1,10 @@
+[package]
+name = "web"
+version = "0.1.0"
+
+[compiler]
+requires = "0.5.0"
+
+[permissions]
+network = "listens for the requests your app answers"
+files = "reads the folders you serve with files()"

@@ -1,0 +1,31 @@
+import Std.Http.{Request, Response};
+
+/// What comes after a piece of middleware: the next piece, and at the end the route's handler.
+public class Next {
+    List<Group> groups;
+    fn(Request): Result<Response, Error> handler;
+    int group;
+    int step;
+
+    internal constructor(List<Group> groups, fn(Request): Result<Response, Error> handler, int group = 0, int step = 0) {
+        this.groups = groups;
+        this.handler = handler;
+        this.group = group;
+        this.step = step;
+    }
+
+    /// Hands the request on and gives the response that comes back.
+    public fn run(Request request): Result<Response, Error> {
+        var int g = this.group;
+        var int s = this.step;
+        while (g < this.groups.length()) {
+            if (s < this.groups.get(g).steps.length()) {
+                fn(Request, Next): Result<Response, Error> step = this.groups.get(g).steps.get(s);
+                return step(request, new Next(this.groups, this.handler, g, s + 1));
+            }
+            g = g + 1;
+            s = 0;
+        }
+        return this.handler(request);
+    }
+}

@@ -1,0 +1,66 @@
+import App;
+import Std.Http.{Request, Response};
+import Std.Io.{Directory, File};
+import Std.Test.{assert, assertEquals};
+
+fn fetch(App app, string path, string tag = ""): Response {
+    List<string> names = [];
+    List<string> values = [];
+    if (tag != "") {
+        names.push("If-None-Match");
+        values.push(tag);
+    }
+    return app.answer(new Request("GET", path, "", names, values, new Bytes(0)));
+}
+
+@Test
+fn sendsFilesAndNothingElse(): Result<void, Error> {
+    match (Directory::remove("static-test", true)) { Ok => { }, Err(e) => { }, };
+    try Directory::make("static-test/public/docs/.git", true);
+    try File::writeText("static-test/secret.txt", "secret");
+    try File::writeText("static-test/public/.env", "secret");
+    try File::writeText("static-test/public/docs/.git/config", "secret");
+    try File::writeText("static-test/public/index.html", "<p>root</p>");
+    try File::writeText("static-test/public/docs/index.html", "<p>docs</p>");
+    try File::writeText("static-test/public/a b+c.css", "p{}");
+    App app = new App();
+    app.get("/assets/made", fn(Request req) => Ok(Response::text("a route")));
+    app.files("/assets", "static-test/public");
+    app.files("/kept", "static-test/public", maxAge: 3600);
+
+    Response css = fetch(app, "/assets/a b+c.css");
+    assertEquals(200, css.statusCode());
+    assertEquals(3, css.bodyBytes().length());
+    assertEquals("text/css; charset=utf-8", css.header("Content-Type") ?? "");
+    assertEquals("no-cache", css.header("Cache-Control") ?? "");
+    assertEquals("nosniff", css.header("X-Content-Type-Options") ?? "");
+    assertEquals("max-age=3600", fetch(app, "/kept/a b+c.css").header("Cache-Control") ?? "");
+
+    // The browser's copy is still good, until the file changes.
+    string tag = css.header("ETag") ?? "";
+    Response same = fetch(app, "/assets/a b+c.css", "\"x\", W/" + tag);
+    assertEquals(304, same.statusCode());
+    assertEquals(0, same.bodyBytes().length());
+    try File::writeText("static-test/public/a b+c.css", "p{ }");
+    assertEquals(200, fetch(app, "/assets/a b+c.css", tag).statusCode());
+
+    // Folders send their index.html, at an address that ends with a slash.
+    assertEquals(13, fetch(app, "/assets/docs/").bodyBytes().length() + 2);
+    assertEquals("/assets/docs/", fetch(app, "/assets/docs").header("Location") ?? "");
+    assertEquals(11, fetch(app, "/assets/").bodyBytes().length());
+    assertEquals(200, fetch(app, "/assets/made").statusCode());
+
+    foreach (["/assets/none", "/assets/../secret.txt", "/assets/docs/../../secret.txt", "/assets/..\\secret.txt", "/assets/docs/..", "/assets/.env",
+        "/assets/docs/.git/config", "/assets/.", "/assets/C:/Windows/win.ini", "/assets/index.html::$DATA", "/assets/index.html.", "/assets/index.html ",
+        "/assets/NUL", "/assets/com1.txt", "/assets/a\0b"] as path) {
+        assertEquals(404, fetch(app, path).statusCode(), path);
+    }
+    assertEquals(405, app.answer(new Request("POST", "/assets/index.html", "", [], [], new Bytes(0))).statusCode());
+
+    // An address that starts with two slashes must not send the browser to another site.
+    App root = new App();
+    root.files("/", "static-test/public");
+    assertEquals("/docs/", fetch(root, "//docs").header("Location") ?? "");
+    try Directory::remove("static-test", true);
+    return Ok();
+}

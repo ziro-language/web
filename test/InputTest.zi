@@ -1,0 +1,143 @@
+import Email;
+import Input;
+import Invalid;
+import Length;
+import OneOf;
+import Range;
+import Same;
+import Std.Http.Request;
+import Std.Json.Json;
+import Std.Test.{assert, assertEquals, fail};
+import Std.Time.{Date, DateTime};
+
+enum Level: int { FIRST = 100, SECOND = 200 }
+
+class SignUp {
+    @Length(min: 2, max: 10) public string name = "";
+    @Email public string email = "";
+    @Length(min: 4) public string password = "";
+    @Same("password", message: "does not repeat the password") public string again = "";
+    @Range(1, 5) public int year = 1;
+    @OneOf("student, lecturer") public string role = "student";
+    public Level level = Level::FIRST;
+    public bool news = true;
+    public decimal? fee = null;
+    @Length(min: 7) public string? phone = null;
+    public Date? born = null;
+    public DateTime? due = null;
+    public List<string> tags = ["kept"];
+}
+
+// Same field names, other rules: a class's rules are its own.
+class Other { @Length(min: 50) public string name = ""; }
+
+fn form(string body): Request { return new Request("POST", "/", "", ["Content-Type"], ["application/x-www-form-urlencoded"], Bytes::of(body)); }
+fn json(string body): Request { return new Request("POST", "/", "", ["Content-Type"], ["application/json; charset=utf-8"], Bytes::of(body)); }
+
+fn good(): string { return "name=Ad%C3%A1&email=ada%40example.com&password=+pw+&again=+pw+&year=3&role=lecturer&level=200"; }
+
+fn problems(Result<SignUp, Invalid> read): string {
+    match (read) {
+        Ok(s) => { return "none"; },
+        Err(bad) => { return bad.message(); },
+    };
+}
+
+@Test
+fn aGoodFormFillsTheClass(): Result<void, Error> {
+    SignUp s = try Input::read<SignUp>(form(good() + "&fee=1500.50&born=2004-02-29&due=2026-12-24T18%3A30&admin=1"));
+    assertEquals("Adá", s.name);
+    assertEquals(" pw ", s.password);
+    assertEquals(3, s.year);
+    assert(s.level == Level::SECOND);
+    // A box that was not ticked.
+    assert(!s.news);
+    assertEquals("1500.50", (s.fee ?? 0).toString());
+    assert(s.phone == null);
+    Date? born = s.born;
+    if (born == null) { fail("no date"); } else { assertEquals(29, born.day); }
+    DateTime? due = s.due;
+    if (due == null) { fail("no time"); } else { assertEquals(18, due.hour()); }
+    assertEquals(1, s.tags.length());
+    SignUp t = try Input::read<SignUp>(form(good() + "&news=on&phone=&fee="));
+    assert(t.news && t.phone == null && t.fee == null);
+    return Ok();
+}
+
+@Test
+fn everyProblemIsNamed(): void {
+    assertEquals("name is required; email is required; password is required; again is required; year is required; role is required",
+        problems(Input::read<SignUp>(form(""))));
+    match (Input::read<SignUp>(form("name=A&email=ada%40home&password=abcd&again=abce&year=9&role=dean&level=100&phone=12&fee=x&born=2026-02-30"))) {
+        Ok(s) => { fail("accepted"); },
+        Err(bad) => {
+            assertEquals("must be at least 2 characters", bad.of("name") ?? "");
+            assertEquals("must be an email address", bad.of("email") ?? "");
+            assertEquals("does not repeat the password", bad.of("again") ?? "");
+            assertEquals("must be between 1 and 5", bad.of("year") ?? "");
+            assertEquals("must be one of: student, lecturer", bad.of("role") ?? "");
+            assertEquals("must be at least 7 characters", bad.of("phone") ?? "");
+            assertEquals("must be a number", bad.of("fee") ?? "");
+            assertEquals("must be a date, as in 2026-12-24", bad.of("born") ?? "");
+            assert(bad.of("password") == null);
+            assertEquals("ada@home", bad.input("email"));
+        },
+    };
+    assertEquals("level is required", problems(Input::read<SignUp>(form(good().replace("&level=200", "")))));
+    assertEquals("level is not one of the values allowed", problems(Input::read<SignUp>(form(good().replace("level=200", "level=300")))));
+    assertEquals("level is not one of the values allowed", problems(Input::read<SignUp>(form(good().replace("level=200", "level=x")))));
+}
+
+@Test
+fn jsonKeepsItsKinds(): Result<void, Error> {
+    string body = "{\"name\": \"Ada\", \"email\": \"a@b.co\", \"password\": \"abcd\", \"again\": \"abcd\", \"year\": 2, \"role\": \"student\", \"level\": 100, \"news\": true, \"fee\": 10.25, \"phone\": null, \"tags\": [\"x\"]}";
+    SignUp s = try Input::read<SignUp>(json(body));
+    assertEquals("10.25", (s.fee ?? 0).toString());
+    assert(s.news);
+    assertEquals("name must be text; year must be a whole number", problems(Input::read<SignUp>(json(body.replace("\"Ada\"", "5").replace("\"year\": 2", "\"year\": \"2\"")))));
+    assertEquals("year must be a whole number", problems(Input::read<SignUp>(json(body.replace("\"year\": 2", "\"year\": 2.5")))));
+    assertEquals("the body is not valid JSON", problems(Input::read<SignUp>(json("{"))));
+    assertEquals("the body must be a JSON object", problems(Input::read<SignUp>(json("[]"))));
+    return Ok();
+}
+
+@Test
+fn checksOfYourOwnRunLast(): void {
+    match (Input::readWith<SignUp>(form(good()), fn(SignUp s, Invalid bad) { bad.add("email", "is already taken"); })) {
+        Ok(s) => { fail("accepted"); },
+        Err(bad) => {
+            assertEquals("is already taken", bad.of("email") ?? "");
+            assertEquals(422, bad.response().statusCode());
+        },
+    };
+}
+
+class Filter {
+    public int? page = null;
+    public string? team = null;
+}
+
+@Test
+fn queryStringsWorkTheSame(): Result<void, Error> {
+    Filter f = try Input::query<Filter>(new Request("GET", "/", "page=2&team=a%20b", [], [], new Bytes(0)));
+    assertEquals(2, f.page ?? 0);
+    assertEquals("a b", f.team ?? "");
+    match (Input::query<Filter>(new Request("GET", "/", "page=two", [], [], new Bytes(0)))) {
+        Ok(x) => { fail("accepted"); },
+        Err(bad) => { assertEquals("must be a whole number", bad.of("page") ?? ""); },
+    };
+    return Ok();
+}
+
+class Contact { @Email public string mail = ""; }
+
+@Test
+fn emailAddresses(): void {
+    foreach (["a@b.co", "first.last+tag@sub.example.com", "adé@example.ng"] as ok) assert(isMail(ok), ok);
+    foreach (["a", "@b.co", "a@", "a@b", "a@b..co", "a@.co", "a@b.co.", "a b@c.de", "a@b@c.de", "a@b.co\r\nBcc: x@y.zz", "<a@b.co>", "a@-b.co"] as no) assert(!isMail(no), no);
+}
+
+fn isMail(string text): bool {
+    match (Input::read<Contact>(json(mailJson(text)))) { Ok(c) => { return true; }, Err(e) => { return false; }, };
+}
+fn mailJson(string text): string { return "{\"mail\": " + Json::quote(text) + "}"; }

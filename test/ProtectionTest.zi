@@ -1,0 +1,118 @@
+import App;
+import Cors;
+import Csrf;
+import Group;
+import RateLimit;
+import Std.Http.{ClientResponse, HttpClient, HttpServer, Request, Response};
+import Std.Tasks.Tasks;
+import Std.Test.{assert, assertEquals};
+
+fn send(App app, string method, string path, List<string> headers): Response {
+    List<string> names = [];
+    List<string> values = [];
+    var int i = 0;
+    while (i < headers.length()) {
+        names.push(headers.get(i));
+        values.push(headers.get(i + 1));
+        i = i + 2;
+    }
+    return app.answer(new Request(method, path, "", names, values, new Bytes(0)));
+}
+
+fn plain(): App {
+    App app = new App();
+    app.get("/", fn(Request req) => Ok(Response::text("ok")));
+    app.post("/", fn(Request req) => Ok(Response::text("ok")));
+    return app;
+}
+
+@Test
+fn csrfStopsWhatOtherSitesSend(): void {
+    App app = plain();
+    app.use(new Csrf(["https://admin.example.com"]).middleware());
+    assertEquals(200, send(app, "POST", "/", ["Sec-Fetch-Site", "same-origin"]).statusCode());
+    assertEquals(200, send(app, "POST", "/", ["Sec-Fetch-Site", "none"]).statusCode());
+    assertEquals(403, send(app, "POST", "/", ["Sec-Fetch-Site", "cross-site"]).statusCode());
+    assertEquals(403, send(app, "POST", "/", ["Sec-Fetch-Site", "same-site", "Origin", "https://blog.example.com", "Host", "example.com"]).statusCode());
+    assertEquals(200, send(app, "POST", "/", ["Sec-Fetch-Site", "same-site", "Origin", "https://admin.example.com"]).statusCode());
+    assertEquals(200, send(app, "GET", "/", ["Sec-Fetch-Site", "cross-site"]).statusCode());
+    // Older browsers send only Origin.
+    assertEquals(200, send(app, "POST", "/", ["Origin", "http://example.com:8080", "Host", "Example.com:8080"]).statusCode());
+    assertEquals(403, send(app, "POST", "/", ["Origin", "http://evil.example", "Host", "example.com"]).statusCode());
+    assertEquals(403, send(app, "POST", "/", ["Origin", "null", "Host", "example.com"]).statusCode());
+    // No browser: a program with its own key.
+    assertEquals(200, send(app, "POST", "/", ["Host", "example.com"]).statusCode());
+}
+
+@Test
+fn corsAnswersOnlyTheSitesNamed(): void {
+    App app = new App();
+    app.group("/api", fn(Group api) {
+        api.use(new Cors(["https://app.example.com"], credentials: true).middleware());
+        api.get("/users/:id", fn(Request req) => Ok(Response::text("ok").withHeader("Vary", "Accept")));
+        api.put("/users/:id", fn(Request req) => Ok(Response::text("ok")));
+    });
+    app.get("/page", fn(Request req) => Ok(Response::text("ok")));
+    Response asked = send(app, "OPTIONS", "/api/users/7", ["Origin", "https://app.example.com", "Access-Control-Request-Method", "PUT"]);
+    assertEquals(204, asked.statusCode());
+    assertEquals("https://app.example.com", asked.header("Access-Control-Allow-Origin") ?? "");
+    assertEquals("true", asked.header("Access-Control-Allow-Credentials") ?? "");
+    assert((asked.header("Access-Control-Allow-Methods") ?? "").contains("PUT"));
+    assertEquals("GET, PUT, OPTIONS", asked.header("Allow") ?? "");
+    Response real = send(app, "GET", "/api/users/7", ["Origin", "https://app.example.com"]);
+    assertEquals("https://app.example.com", real.header("Access-Control-Allow-Origin") ?? "");
+    assertEquals("Accept, Origin", real.header("Vary") ?? "");
+    assert(send(app, "GET", "/api/users/7", ["Origin", "https://evil.example"]).header("Access-Control-Allow-Origin") == null);
+    assert(send(app, "OPTIONS", "/api/users/7", ["Origin", "https://evil.example", "Access-Control-Request-Method", "PUT"]).header("Access-Control-Allow-Origin") == null);
+    assert(send(app, "GET", "/page", ["Origin", "https://app.example.com"]).header("Access-Control-Allow-Origin") == null);
+    assertEquals(404, send(app, "OPTIONS", "/none", []).statusCode());
+}
+
+@Test
+fn aClientPastItsCountWaits(): void {
+    App app = plain();
+    app.use(RateLimit::perMinute(3).by(fn(Request req) => req.header("X-User") ?? "").middleware());
+    foreach (0..3 as i) assertEquals(200, send(app, "GET", "/", ["X-User", "a"]).statusCode());
+    Response no = send(app, "GET", "/", ["X-User", "a"]);
+    assertEquals(429, no.statusCode());
+    assertEquals("20", no.header("Retry-After") ?? "");
+    assertEquals(200, send(app, "GET", "/", ["X-User", "b"]).statusCode());
+}
+
+@Test
+fn theCountComesBackEvenly(): void {
+    RateLimit limit = RateLimit::perSecond(4);
+    int second = 1000000000;
+    foreach (0..4 as i) assertEquals(0, limit.take("a", 0));
+    assertEquals(second / 4, limit.take("a", 0));
+    assertEquals(0, limit.take("a", second / 4));
+    assert(limit.take("a", second / 4) > 0);
+    // After a quiet second the whole count is there again.
+    foreach (0..4 as i) assertEquals(0, limit.take("a", 3 * second));
+    assert(limit.take("a", 3 * second) > 0);
+}
+
+@Test
+fn connectionsOnManyThreadsShareOneCount(): Result<void, Error> {
+    App app = plain();
+    app.use(RateLimit::perHour(500).middleware());
+    Job server = spawn HttpServer::listen("127.0.0.1", 27941, app.toRouter());
+    Tasks::sleep(50);
+    List<Task<int>> tasks = [];
+    foreach (0..8 as i) tasks.push(spawn allowed());
+    var int total = 0;
+    foreach (tasks as t) total = total + (try t.wait());
+    assertEquals(500, total);
+    server.cancel();
+    return Ok();
+}
+
+fn allowed(): Result<int, Error> {
+    HttpClient client = try HttpClient::create();
+    var int n = 0;
+    foreach (0..200 as i) {
+        ClientResponse got = try client.get("http://127.0.0.1:27941/");
+        if (got.status == 200) { n = n + 1; }
+    }
+    return Ok(n);
+}

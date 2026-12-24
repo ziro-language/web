@@ -1,0 +1,17 @@
+// The rules a field of an input class can carry; Input::read checks them. A field that may be null is optional and is
+// checked only when it has a value. message replaces the rule's own words.
+
+/// How many characters a text may have: @Length(min: 2, max: 50).
+public attribute(on: fields) Length(int min = 0, int max = 1000000, string message = "");
+
+/// The smallest and the largest number allowed: @Range(1, 5).
+public attribute(on: fields) Range(int min, int max, string message = "");
+
+/// The text must have the form of an email address. Whether the address exists only a mail to it can tell.
+public attribute(on: fields) Email(string message = "");
+
+/// The text must be one of these, separated by commas: @OneOf("student, lecturer").
+public attribute(on: fields) OneOf(string values, string message = "");
+
+/// The value must be the same as another field's: @Same("password") on a field that repeats the password.
+public attribute(on: fields) Same(string field, string message = "");

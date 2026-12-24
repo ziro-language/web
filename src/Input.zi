@@ -1,0 +1,184 @@
+import Std.Http.Request;
+import Std.Json.{Json, JsonKind};
+import Std.Reflect.{FieldInfo, Type, Value};
+import Std.Time.{Date, DateTime};
+
+/// Reads what a request sends into a class of yours, checked.
+///
+/// ```zi
+/// class SignUp {
+///     @Length(min: 2, max: 60) public string name = "";
+///     @Email public string email = "";
+///     @Length(min: 10) public string password = "";
+///     @Range(1, 9) public int level = 1;
+///     public string? phone = null;         // may be left out
+/// }
+///
+/// SignUp data = try Input::read<SignUp>(req);
+/// ```
+///
+/// A field that cannot be null is required: a missing or empty one is a problem, whatever the class starts it with.
+/// A field that can be null is optional. A bool is the exception, since a browser sends nothing for a box that is not
+/// ticked: missing means false.
+///
+/// Fields may be string, int (and its sizes), float, decimal, bool, Date, DateTime and enums, which are sent as their
+/// number. Names that the class does not have are ignored, so nobody can set more than you listed.
+public class Input {
+    /// The body: a form, or JSON when the request says so.
+    public static fn read<T>(Request request): Result<T, Invalid> { return Input::readWith<T>(request, fn(T value, Invalid bad) { }); }
+
+    /// The same, with checks of your own after the rules have passed: they add() what is wrong.
+    ///
+    /// ```zi
+    /// SignUp data = try Input::readWith<SignUp>(req, fn(SignUp s, Invalid bad) {
+    ///     if (users.has(s.email)) { bad.add("email", "is already taken"); }
+    /// });
+    /// ```
+    public static fn readWith<T>(Request request, fn(T, Invalid): void check): Result<T, Invalid> {
+        Invalid bad = new Invalid();
+        string type = (request.header("Content-Type") ?? "").split(";").get(0).trim().toLower();
+        if (type != "application/json" && !type.endsWith("+json")) {
+            foreach (Type::fields<T>() as f) {
+                string? value = request.form(f.name);
+                if (value != null) { bad.keep(f.name, value); }
+            }
+            return Input::made<T>(bad, check);
+        }
+        match (request.json()) {
+            Ok(json) => {
+                if (json.kind() != JsonKind::OBJECT) {
+                    bad.add("", "the body must be a JSON object");
+                    return Err(bad);
+                }
+                foreach (Type::fields<T>() as f) {
+                    match (json.get(f.name)) {
+                        Ok(value) => { Input::keepJson(f, value, bad); },
+                        Err(e) => { },
+                    };
+                }
+                return Input::made<T>(bad, check);
+            },
+            Err(e) => {
+                bad.add("", "the body is not valid JSON");
+                return Err(bad);
+            },
+        };
+    }
+
+    /// The query string: /users?page=2&team=blue.
+    public static fn query<T>(Request request): Result<T, Invalid> {
+        Invalid bad = new Invalid();
+        foreach (Type::fields<T>() as f) {
+            string? value = request.queryParam(f.name);
+            if (value != null) { bad.keep(f.name, value); }
+        }
+        return Input::made<T>(bad, fn(T value, Invalid ignored) { });
+    }
+
+    static fn made<T>(Invalid bad, fn(T, Invalid): void check): Result<T, Invalid> {
+        Map<string, Value> values = new Map<string, Value>();
+        foreach (Type::fields<T>() as f) {
+            // One that JSON sent with the wrong kind has its problem already.
+            if (bad.of(f.name) != null) { continue; }
+            string sent = bad.input(f.name);
+            string type = Input::plainType(f);
+            if (sent == "" || (type != "string" && sent.trim() == "")) {
+                if (type == "bool" && !f.nullable) { values.set(f.name, Value::bool(false)); }
+                else if (f.nullable) { values.set(f.name, Value::nullValue()); }
+                else if (Input::isKnown(type)) { bad.add(f.name, "is required"); }
+                continue;
+            }
+            Value? value = Input::valueOf(type, sent, f.name, bad);
+            if (value != null) { values.set(f.name, value); }
+        }
+        Checks::run(Type::name<T>(), values, bad);
+        if (!bad.isEmpty()) { return Err(bad); }
+        match (Type::fill<T>(values)) {
+            Ok(filled) => {
+                check(filled, bad);
+                if (!bad.isEmpty()) { return Err(bad); }
+                return Ok(filled);
+            },
+            Err(e) => {
+                // An enum without a value or with a number it does not have, or an int too large for its field.
+                string name = Input::namedIn(e.message());
+                if (values.get(name) == null) { bad.add(name, "is required"); } else { bad.add(name, "is not one of the values allowed"); }
+                return Err(bad);
+            },
+        };
+    }
+
+    static fn keepJson(FieldInfo f, Json value, Invalid bad): void {
+        if (value.isNull()) { return; }
+        string type = Input::plainType(f);
+        bool number = value.kind() == JsonKind::NUMBER;
+        if (number && type != "string" && type != "bool") {
+            match (value.asNumberText()) { Ok(t) => { bad.keep(f.name, t); }, Err(e) => { }, };
+            return;
+        }
+        if (value.kind() == JsonKind::BOOL && type == "bool") {
+            match (value.asBool()) { Ok(b) => { bad.keep(f.name, b.toString()); }, Err(e) => { }, };
+            return;
+        }
+        if (value.kind() == JsonKind::STRING && (type == "string" || type == "Std.Time.Date" || type == "Std.Time.DateTime" || type == "Decimal")) {
+            match (value.asString()) { Ok(t) => { bad.keep(f.name, t); }, Err(e) => { }, };
+            return;
+        }
+        // A list or an object for a field of a type an input cannot fill is left alone.
+        if (Input::isKnown(type)) { bad.add(f.name, Input::kindOf(type)); }
+    }
+
+    static fn plainType(FieldInfo f): string {
+        if (f.typeName.endsWith("?")) { return f.typeName.byteSlice(0, f.typeName.byteLength() - 1); }
+        return f.typeName;
+    }
+
+    static fn isWhole(string type): bool { return type == "int" || type == "uint" || (type.startsWith("int") || type.startsWith("uint")) && type.byteLength() <= 6; }
+
+    static fn isKnown(string type): bool {
+        return Input::isWhole(type) || type == "string" || type == "bool" || type == "float" || type == "Decimal" || type == "Std.Time.Date" || type == "Std.Time.DateTime";
+    }
+
+    static fn kindOf(string type): string {
+        if (Input::isWhole(type)) { return "must be a whole number"; }
+        if (type == "float" || type == "Decimal") { return "must be a number"; }
+        if (type == "bool") { return "must be true or false"; }
+        if (type == "Std.Time.Date") { return "must be a date, as in 2026-12-24"; }
+        if (type == "Std.Time.DateTime") { return "must be a date and time, as in 2026-12-24T18:30"; }
+        return "must be text";
+    }
+
+    // The text as a value of the type; null after adding the problem when it is not one.
+    static fn valueOf(string type, string sent, string name, Invalid bad): Value? {
+        if (type == "string") { return Value::string(sent); }
+        string text = sent.trim();
+        if (type == "bool") {
+            if (text == "true" || text == "on" || text == "1") { return Value::bool(true); }
+            if (text == "false" || text == "off" || text == "0") { return Value::bool(false); }
+        } else if (type == "float") {
+            match (Float::parse(text)) { Ok(x) => { return Value::float(x); }, Err(e) => { }, };
+        } else if (type == "Decimal") {
+            match (Decimal::parse(text)) { Ok(x) => { return Value::decimal(x); }, Err(e) => { }, };
+        } else if (type == "Std.Time.Date") {
+            match (DateTime::parseFormat("Y-m-d", text)) { Ok(x) => { return Value::date(new Date(x.year(), x.month(), x.day())); }, Err(e) => { }, };
+        } else if (type == "Std.Time.DateTime") {
+            match (DateTime::parse(text)) { Ok(x) => { return Value::dateTime(x); }, Err(e) => { }, };
+        } else {
+            // A whole number, or an enum by its number.
+            match (Int::parse(text)) { Ok(x) => { return Value::int(x); }, Err(e) => { }, };
+            if (!Input::isWhole(type)) {
+                bad.add(name, "is not one of the values allowed");
+                return null;
+            }
+        }
+        bad.add(name, Input::kindOf(type));
+        return null;
+    }
+
+    // The name between the first quotes of Type::fill's message.
+    static fn namedIn(string message): string {
+        List<string> parts = message.split("'");
+        if (parts.length() < 2) { return ""; }
+        return parts.get(1);
+    }
+}

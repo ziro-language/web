@@ -1,0 +1,77 @@
+import Std.Http.{Request, Response};
+import Std.Tasks.Channel;
+import Std.Time.Clock;
+
+/// Limits how many requests a client may make: past that it gets 429 with how long to wait.
+///
+/// ```zi
+/// app.use(RateLimit::perMinute(300).middleware());
+/// app.group("/login", fn(Group login) {
+///     login.use(RateLimit::perMinute(5).middleware());
+///     ...
+/// });
+/// ```
+///
+/// A client may use its whole count at once; it then comes back one request at a time, spread evenly over the period.
+/// The counts are in this program's memory: they start again with it, and two servers count apart.
+public class RateLimit {
+    int count;
+    // Nanoseconds: the whole period, and the time one request takes to come back.
+    int period;
+    int each;
+    var fn(Request): string key = fn(Request req) => req.address();
+    // For each client, the moment its whole count is free again.
+    Map<string, int> free = new Map<string, int>();
+    Channel<bool> lock = new Channel<bool>(1);
+    var int sinceSweep = 0;
+
+    constructor(int count, int seconds) {
+        if (count < 1) { Panic::fail("web: a rate limit must allow at least one request"); }
+        this.count = count;
+        this.period = seconds * 1000000000;
+        this.each = this.period / count;
+        match (this.lock.send(true)) { Ok => {}, Err(ignored) => {}, };
+    }
+
+    public static fn perSecond(int count): RateLimit { return new RateLimit(count, 1); }
+    public static fn perMinute(int count): RateLimit { return new RateLimit(count, 60); }
+    public static fn perHour(int count): RateLimit { return new RateLimit(count, 3600); }
+
+    /// What counts as one client, in place of the address: by(fn(Request req) => req.kept("user") ?? req.address()).
+    /// Behind a proxy every request has the proxy's address, so use App.behindProxy there.
+    public fn by(fn(Request): string key): RateLimit {
+        this.key = key;
+        return this;
+    }
+
+    public fn middleware(): fn(Request, Next): Result<Response, Error> {
+        return fn(Request req, Next next) {
+            int wait = this.take(this.key(req), Clock::nanos());
+            if (wait == 0) { return next.run(req); }
+            return Ok(Response::status(429).withHeader("Retry-After", ((wait + 999999999) / 1000000000).toString()));
+        };
+    }
+
+    /// Counts one request of the client at the time (nanoseconds): 0 when it may go on, else how long until it may.
+    internal fn take(string client, int now): int {
+        bool? token = this.lock.receive();
+        var int until = this.free.get(client) ?? now;
+        if (until < now) { until = now; }
+        int wait = until + this.each - now - this.period;
+        if (wait <= 0) { this.free.set(client, until + this.each); }
+        this.sweep(now);
+        match (this.lock.send(true)) { Ok => {}, Err(ignored) => {}, };
+        if (wait > 0) { return wait; }
+        return 0;
+    }
+
+    // Forgets the clients whose whole count is free, now and then.
+    fn sweep(int now): void {
+        this.sinceSweep = this.sinceSweep + 1;
+        if (this.sinceSweep < 1000 || this.sinceSweep < this.free.length()) { return; }
+        this.sinceSweep = 0;
+        foreach (this.free.keys() as client) {
+            if ((this.free.get(client) ?? 0) <= now) { this.free.remove(client); }
+        }
+    }
+}

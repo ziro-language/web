@@ -1,0 +1,48 @@
+import Std.Http.Response;
+import Std.Json.Json;
+
+/// What was wrong with an input: a message for each field that had a problem, and what was sent, to fill the form again.
+///
+/// ```zi
+/// match (Input::read<SignUp>(req)) {
+///     Ok(data) => { return create(data); },
+///     Err(bad) => { return Ok(Response::html(signUpPage(bad)).withStatus(422)); },
+/// };
+/// ```
+public class Invalid implements Error {
+    Map<string, string> problems = new Map<string, string>();
+    Map<string, string> sent = new Map<string, string>();
+
+    public constructor() { }
+
+    /// Adds a problem of your own, such as add("email", "is already taken"). A field keeps its first one.
+    public fn add(string field, string problem): void {
+        if (this.problems.get(field) == null) { this.problems.set(field, problem); }
+    }
+
+    /// The field's problem, as in "must be an email address"; null when it has none.
+    public fn of(string field): string? { return this.problems.get(field); }
+
+    /// Every problem by field, in the order of the class. The empty name stands for the input as a whole.
+    public fn all(): Map<string, string> { return this.problems; }
+
+    public fn isEmpty(): bool { return this.problems.length() == 0; }
+
+    /// What was sent for the field, "" for nothing. Do not write a password back into a page.
+    public fn input(string field): string { return this.sent.get(field) ?? ""; }
+
+    internal fn keep(string field, string value): void { this.sent.set(field, value); }
+
+    /// The problems as JSON with status 422: {"errors": {"email": "must be an email address"}}.
+    public fn response(): Response {
+        Json fields = Json::object();
+        foreach (this.problems.keys() as field) { fields.set(field, Json::string(this.problems.get(field) ?? "")); }
+        return Response::json(Json::object().set("errors", fields)).withStatus(422);
+    }
+
+    public fn message(): string {
+        List<string> lines = [];
+        foreach (this.problems.keys() as field) { lines.push("${field} ${this.problems.get(field) ?? ""}".trim()); }
+        return String::join(lines, "; ");
+    }
+}

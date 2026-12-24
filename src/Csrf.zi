@@ -1,0 +1,41 @@
+import Std.Http.{Request, Response};
+
+/// Stops other sites from sending forms and requests to yours in the name of a visitor who is logged in.
+///
+/// ```zi
+/// app.use(new Csrf().middleware());
+/// ```
+///
+/// Forms need no hidden token. Browsers say with every request which site it comes from (Sec-Fetch-Site, or Origin in
+/// older ones), and a page cannot forge that. A request that changes something (any method but GET, HEAD, OPTIONS and
+/// QUERY) gets 403 when it comes from another site. One without either header is not from a browser and passes: a
+/// program holds no visitor's cookies.
+///
+/// So a GET route must never change anything.
+public class Csrf {
+    List<string>? trusted;
+
+    /// trusted are other sites that may send such requests, each as its origin: "https://admin.example.com".
+    public constructor(List<string>? trusted = null) { this.trusted = trusted; }
+
+    public fn middleware(): fn(Request, Next): Result<Response, Error> {
+        return fn(Request req, Next next) {
+            if (this.allows(req)) { return next.run(req); }
+            return Ok(Response::text("403 This request came from another site").withStatus(403));
+        };
+    }
+
+    fn allows(Request req): bool {
+        string method = req.method();
+        if (method == "GET" || method == "HEAD" || method == "OPTIONS" || method == "QUERY") { return true; }
+        string? origin = req.header("Origin");
+        List<string>? trusted = this.trusted;
+        if (origin != null && trusted != null && trusted.contains(origin)) { return true; }
+        string? site = req.header("Sec-Fetch-Site");
+        if (site != null) { return site == "same-origin" || site == "none"; }
+        if (origin == null) { return true; }
+        int slashes = origin.byteIndexOf("://");
+        if (slashes < 0) { return false; }
+        return origin.byteSlice(slashes + 3, origin.byteLength()).toLower() == (req.header("Host") ?? "").toLower();
+    }
+}

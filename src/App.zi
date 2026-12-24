@@ -1,0 +1,86 @@
+import Std.Http.{HttpLimits, HttpServer, Request, Response, Router};
+import Std.Tls.TlsConfig;
+
+/// A web app: routes, groups of routes, middleware, and what answers when something is missing or fails.
+///
+/// ```zi
+/// App app = new App();
+/// app.use(new Csrf().middleware());
+/// app.get("/", fn(Request req) => home(req));
+/// app.group("/admin", fn(Group admin) {
+///     admin.use(fn(Request req, Next next) => onlyStaff(req, next));
+///     admin.get("/users", fn(Request req) => listUsers(req));   // GET /admin/users
+/// });
+/// app.files("/assets", "public");
+/// try app.listen("127.0.0.1", 8080);
+/// ```
+///
+/// Middleware given to the app runs for every request, also one no route has; a group's runs for its own routes.
+/// Add everything before listen.
+public class App extends Group {
+    var int proxies = 0;
+
+    public constructor() { super("", null, new Router(), new Router()); }
+
+    /// The page for a path no route has, in place of a plain 404. Give it its status:
+    /// Ok(Response::html(page).withStatus(404)).
+    public fn notFound(fn(Request): Result<Response, Error> handler): App {
+        this.table.otherwise(fn(Request req) => Ok(this.finished(req, handler(req))));
+        return this;
+    }
+
+    /// The answer when a handler or middleware returns Err. Without this, an Invalid input gives 422 with its problems
+    /// as JSON, and any other error is written to standard error and gives a plain 500.
+    public fn onError(fn(Request, Error): Response handler): App {
+        this.failed = handler;
+        return this;
+    }
+
+    /// For an app behind a reverse proxy such as nginx: req.address() becomes the client's address, which the proxy
+    /// adds at the end of X-Forwarded-For. proxies is how many proxies the request passes. Clients must not be able to
+    /// reach the app around the proxy, since they could then claim any address.
+    public fn behindProxy(int proxies = 1): App {
+        this.proxies = proxies;
+        return this;
+    }
+
+    /// Serves the app until listening fails. "127.0.0.1" takes connections from this computer only, "0.0.0.0" from
+    /// anywhere.
+    public fn listen(string address, int port): Result<void, Error> { return HttpServer::listen(address, port, this.toRouter()); }
+
+    /// The same over HTTPS.
+    public fn listenTls(string address, int port, TlsConfig tls): Result<void, Error> {
+        return HttpServer::listenTls(address, port, this.toRouter(), tls);
+    }
+
+    /// The app as a router, for the HttpServer functions that take limits.
+    public fn toRouter(): Router { return new Router().otherwise(fn(Request req) => Ok(this.answer(req))); }
+
+    /// The response to a request; in tests, the way to ask the app without a server.
+    public fn answer(Request request): Response {
+        if (this.proxies > 0) { this.readProxy(request); }
+        Next all = new Next([this], fn(Request req) => Ok(this.routed(req)));
+        return this.finished(request, all.run(request));
+    }
+
+    fn routed(Request request): Response {
+        Response response = Router::answer(this.table, request);
+        if (response.statusCode() != 405 || request.method() != "OPTIONS") { return response; }
+        string allowed = response.header("Allow") ?? "";
+        return Router::answer(this.preflights, request).withHeader("Allow", allowed + ", OPTIONS");
+    }
+
+    internal static fn plainFailure(Request request, Error e): Response {
+        if (e is Invalid) { return e.response(); }
+        Console::printErrorLine("web: " + request.method() + " " + request.path() + ": " + e.message());
+        return Response::status(500);
+    }
+
+    fn readProxy(Request request): void {
+        List<string> chain = (request.header("X-Forwarded-For") ?? "").split(",");
+        int at = chain.length() - this.proxies;
+        if (at < 0) { return; }
+        string address = chain.get(at).trim();
+        if (address != "") { request.setAddress(address); }
+    }
+}

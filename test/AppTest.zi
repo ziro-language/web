@@ -1,0 +1,100 @@
+import App;
+import Group;
+import Invalid;
+import Next;
+import Std.Http.{Request, Response};
+import Std.Test.{assert, assertEquals};
+
+fn say(string text): Result<Response, Error> { return Ok(Response::text(text)); }
+
+fn mark(string name, Request req, Next next): Result<Response, Error> {
+    req.keep("seen", (req.kept("seen") ?? "") + name);
+    Response res = try next.run(req);
+    return Ok(res.withHeader("X-Back", (res.header("X-Back") ?? "") + name));
+}
+
+fn show(App app, string method, string path): string {
+    Response res = app.answer(new Request(method, path, "", [], [], new Bytes(0)));
+    return "${res.statusCode()} ${textOf(res)}";
+}
+
+fn textOf(Response res): string { match (res.bodyBytes().toString()) { Ok(t) => { return t; }, Err(e) => { return "?"; }, }; }
+
+@Test
+fn groupsJoinTheirPaths(): void {
+    App app = new App();
+    app.get("/", fn(Request req) => say("home"));
+    app.group("/admin/", fn(Group admin) {
+        admin.get("/", fn(Request req) => say("admin"));
+        admin.group("users", fn(Group users) {
+            users.get("/:id", fn(Request req) => say("user " + (req.param("id") ?? "")));
+        });
+    });
+    assertEquals("200 home", show(app, "GET", "/"));
+    assertEquals("200 admin", show(app, "GET", "/admin"));
+    assertEquals("200 user 7", show(app, "GET", "/admin/users/7"));
+    assertEquals("404 404 Not Found", show(app, "GET", "/users/7"));
+}
+
+@Test
+fn middlewareRunsFromTheOutsideInAndBack(): void {
+    App app = new App();
+    app.group("/a", fn(Group a) {
+        a.get("/x", fn(Request req) => say(req.kept("seen") ?? ""));
+        a.group("/b", fn(Group b) {
+            b.get("/x", fn(Request req) => say(req.kept("seen") ?? ""));
+            b.use(fn(Request req, Next next) => mark("4", req, next));
+        });
+        // Added after the routes, and still theirs.
+        a.use(fn(Request req, Next next) => mark("2", req, next));
+        a.use(fn(Request req, Next next) => mark("3", req, next));
+    });
+    app.use(fn(Request req, Next next) => mark("1", req, next));
+    Response res = app.answer(new Request("GET", "/a/b/x", "", [], [], new Bytes(0)));
+    assertEquals("1234", textOf(res));
+    assertEquals("4321", res.header("X-Back") ?? "");
+    assertEquals("200 123", show(app, "GET", "/a/x"));
+    // The app's own middleware also sees requests that no route has.
+    assertEquals("1", app.answer(new Request("GET", "/none", "", [], [], new Bytes(0))).header("X-Back") ?? "");
+}
+
+@Test
+fn middlewareCanStopARequest(): void {
+    App app = new App();
+    app.group("/staff", fn(Group staff) {
+        staff.use(fn(Request req, Next next): Result<Response, Error> {
+            if (req.header("X-Key") != "k") { return Ok(Response::redirect("/login")); }
+            return next.run(req);
+        });
+        staff.get("/", fn(Request req) => say("in"));
+    });
+    assertEquals("303 ", show(app, "GET", "/staff"));
+    assertEquals("in", textOf(app.answer(new Request("GET", "/staff", "", ["x-key"], ["k"], new Bytes(0)))));
+}
+
+@Test
+fn missingPagesAndErrorsHaveTheirOwnAnswers(): void {
+    App app = new App();
+    app.get("/fails", fn(Request req): Result<Response, Error> { int n = try Int::parse("x"); return say("no"); });
+    app.get("/invalid", fn(Request req): Result<Response, Error> {
+        Invalid bad = new Invalid();
+        bad.add("name", "is taken");
+        return Err(bad);
+    });
+    app.notFound(fn(Request req) => Ok(Response::text("nothing at " + req.path()).withStatus(404)));
+    assertEquals("404 nothing at /x", show(app, "GET", "/x"));
+    assertEquals("422 {\"errors\":{\"name\":\"is taken\"}}", show(app, "GET", "/invalid"));
+    app.onError(fn(Request req, Error e) => Response::text("sorry").withStatus(500));
+    assertEquals("500 sorry", show(app, "GET", "/fails"));
+}
+
+@Test
+fn behindAProxyTheClientIsTheLastOneItAdded(): void {
+    App app = new App();
+    app.get("/", fn(Request req) => say(req.address()));
+    Request first = new Request("GET", "/", "", ["X-Forwarded-For"], ["1.1.1.1, 203.0.113.9"], new Bytes(0));
+    first.setAddress("127.0.0.1");
+    assertEquals("127.0.0.1", textOf(app.answer(first)));
+    app.behindProxy();
+    assertEquals("203.0.113.9", textOf(app.answer(first)));
+}

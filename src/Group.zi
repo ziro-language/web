@@ -1,0 +1,104 @@
+import Std.Http.{Request, Response, Router};
+import Std.Io.Directory;
+
+/// Routes that share the start of their path and their middleware. App::group makes one.
+public class Group {
+    string prefix;
+    Group? parent;
+    internal Router table;
+    // What answers a browser's question before a request from another site, for paths with no OPTIONS route.
+    internal Router preflights;
+    internal List<fn(Request, Next): Result<Response, Error>> steps = [];
+
+    // What makes a response of an error; the app's counts for every group.
+    internal var fn(Request, Error): Response failed = fn(Request req, Error e) => App::plainFailure(req, e);
+
+    internal constructor(string prefix, Group? parent, Router table, Router preflights) {
+        this.prefix = prefix;
+        this.parent = parent;
+        this.table = table;
+        this.preflights = preflights;
+    }
+
+    /// Adds middleware: a function that gets the request before the handler does. It returns next.run(req), perhaps
+    /// changing the response, or a response of its own to stop there. The first one added runs first, and all of them
+    /// run for all of the group's routes, whichever came first in the code.
+    ///
+    /// ```zi
+    /// app.use(fn(Request req, Next next) {
+    ///     Response res = try next.run(req);
+    ///     return Ok(res.withHeader("X-Frame-Options", "DENY"));
+    /// });
+    /// ```
+    public fn use(fn(Request, Next): Result<Response, Error> step): void { this.steps.push(step); }
+
+    public fn get(string path, fn(Request): Result<Response, Error> handler): void { this.route("GET", path, handler); }
+    public fn post(string path, fn(Request): Result<Response, Error> handler): void { this.route("POST", path, handler); }
+    public fn put(string path, fn(Request): Result<Response, Error> handler): void { this.route("PUT", path, handler); }
+    public fn patch(string path, fn(Request): Result<Response, Error> handler): void { this.route("PATCH", path, handler); }
+    public fn delete(string path, fn(Request): Result<Response, Error> handler): void { this.route("DELETE", path, handler); }
+
+    /// A route for any method. ":name" in the path matches one part and "*name" at its end matches the rest; the handler
+    /// reads them with req.param("name").
+    public fn route(string method, string path, fn(Request): Result<Response, Error> handler): void {
+        string whole = this.prefix + Group::slashed(path);
+        List<Group> chain = this.chain();
+        this.table.route(method, whole, fn(Request req) => Ok(this.finished(req, new Next(chain, handler).run(req))));
+        fn(Request): Result<Response, Error> nothing = fn(Request req) => Ok(Response::text("").withStatus(204));
+        this.preflights.route("OPTIONS", whole, fn(Request req) => Ok(this.finished(req, new Next(chain, nothing).run(req))));
+    }
+
+    /// A group inside this one: its paths start with this one's prefix and then its own, and this group's middleware
+    /// runs before its own.
+    public fn group(string prefix, fn(Group): void body): void {
+        body(new Group(this.prefix + Group::slashed(prefix), this, this.table, this.preflights));
+    }
+
+    /// Serves the files of a folder: with files("/assets", "public"), GET /assets/css/site.css sends
+    /// public/css/site.css, and a path that names a folder sends its index.html.
+    ///
+    /// Browsers ask each time whether their copy is still the newest, and get a short 304 when it is. With maxAge
+    /// they use it for that many seconds without asking: for files whose name changes when their content does.
+    ///
+    /// Files and folders whose names start with a dot are never sent (except .well-known). The app does not start when
+    /// the folder is missing.
+    public fn files(string path, string folder, int maxAge = 0): void {
+        if (!Directory::exists(folder)) { Panic::fail("web: there is no folder '" + folder + "' to serve at '" + path + "'"); }
+        StaticFiles files = new StaticFiles(folder, maxAge);
+        this.route("GET", Group::slashed(path) + "/*path", fn(Request req) => Ok(files.answer(req, req.param("path") ?? "")));
+    }
+
+    internal fn finished(Request request, Result<Response, Error> result): Response {
+        match (result) {
+            Ok(response) => { return response; },
+            Err(e) => {
+                var Group top = this;
+                while (true) {
+                    Group? outer = top.parent;
+                    if (outer == null) { break; }
+                    top = outer;
+                }
+                return top.failed(request, e);
+            },
+        };
+    }
+
+    // This group and those around it, outermost first. The app's own middleware is not among them: it runs for every
+    // request, before the route is looked up.
+    fn chain(): List<Group> {
+        List<Group> all = [];
+        Group? outer = this.parent;
+        if (outer == null) { return all; }
+        foreach (outer.chain() as g) { all.push(g); }
+        all.push(this);
+        return all;
+    }
+
+    // "users/" and "/users" are "/users"; "/" is "".
+    static fn slashed(string path): string {
+        var string p = path;
+        while (p.endsWith("/")) { p = p.byteSlice(0, p.byteLength() - 1); }
+        if (p == "" || p.startsWith("/")) { return p; }
+        return "/" + p;
+    }
+}

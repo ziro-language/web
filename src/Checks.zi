@@ -1,0 +1,92 @@
+import Std.Reflect.Value;
+
+// The rules of a class's fields, applied to the values an input gave them.
+class Checks {
+    public static fn run(string type, Map<string, Value> values, Invalid bad): void {
+        foreach (Length::fields() as rule) {
+            string? text = Checks::textOf(rule.owner, rule.name, type, values);
+            if (text == null) { continue; }
+            int n = text.length();
+            if (n >= rule.value.min && n <= rule.value.max) { continue; }
+            var string said = "must be at least ${rule.value.min} ${Checks::characters(rule.value.min)}";
+            if (n > rule.value.max) { said = "must be at most ${rule.value.max} ${Checks::characters(rule.value.max)}"; }
+            Checks::fail(rule.name, rule.value.message, said, bad);
+        }
+        foreach (Range::fields() as rule) {
+            Value? value = Checks::valueOf(rule.owner, rule.name, type, values);
+            if (value == null || Checks::isBetween(value, rule.value.min, rule.value.max)) { continue; }
+            Checks::fail(rule.name, rule.value.message, "must be between ${rule.value.min} and ${rule.value.max}", bad);
+        }
+        foreach (Email::fields() as rule) {
+            string? text = Checks::textOf(rule.owner, rule.name, type, values);
+            if (text != null && !Checks::isEmail(text)) { Checks::fail(rule.name, rule.value.message, "must be an email address", bad); }
+        }
+        foreach (OneOf::fields() as rule) {
+            string? text = Checks::textOf(rule.owner, rule.name, type, values);
+            if (text == null) { continue; }
+            var bool found = false;
+            foreach (rule.value.values.split(",") as one) { if (one.trim() == text) { found = true; } }
+            if (!found) { Checks::fail(rule.name, rule.value.message, "must be one of: " + rule.value.values, bad); }
+        }
+        foreach (Same::fields() as rule) {
+            Value? value = Checks::valueOf(rule.owner, rule.name, type, values);
+            if (value == null) { continue; }
+            Value? other = values.get(rule.value.field);
+            // The other field has a problem of its own then.
+            if (other == null) { continue; }
+            if (value.toString() != other.toString()) { Checks::fail(rule.name, rule.value.message, "must be the same as " + rule.value.field, bad); }
+        }
+    }
+
+    static fn fail(string name, string own, string said, Invalid bad): void {
+        string field = Checks::fieldOf(name);
+        if (own != "") { bad.add(field, own); } else { bad.add(field, said); }
+    }
+
+    // Models.User.email names the field email.
+    static fn fieldOf(string name): string { return name.byteSlice(name.byteLastIndexOf(".") + 1, name.byteLength()); }
+
+    static fn valueOf(string owner, string name, string type, Map<string, Value> values): Value? {
+        if (owner != type) { return null; }
+        Value? value = values.get(Checks::fieldOf(name));
+        if (value == null || value.isNull()) { return null; }
+        return value;
+    }
+
+    static fn textOf(string owner, string name, string type, Map<string, Value> values): string? {
+        Value? value = Checks::valueOf(owner, name, type, values);
+        if (value == null) { return null; }
+        return value.asString();
+    }
+
+    static fn characters(int n): string { if (n == 1) { return "character"; } return "characters"; }
+
+    static fn isBetween(Value value, int min, int max): bool {
+        int? n = value.asInt();
+        if (n != null) { return n >= min && n <= max; }
+        float? f = value.asFloat();
+        if (f != null) { return f >= (min as float) && f <= (max as float); }
+        Decimal? d = value.asDecimal();
+        if (d != null) { return d >= Decimal::fromInt(min) && d <= Decimal::fromInt(max); }
+        return true;
+    }
+
+    // One @ with something before it and a name with a dot after it, and nothing a mail header could misread.
+    static fn isEmail(string text): bool {
+        if (text.byteLength() > 254) { return false; }
+        List<string> sides = text.split("@");
+        if (sides.length() != 2) { return false; }
+        string name = sides.get(0);
+        string host = sides.get(1);
+        if (name == "" || name.byteLength() > 64 || !host.contains(".")) { return false; }
+        foreach (host.split(".") as part) { if (part == "" || part.startsWith("-") || part.endsWith("-")) { return false; } }
+        foreach (["(", ")", "<", ">", ",", ";", ":", "\\", "\"", "[", "]"] as sign) { if (text.contains(sign)) { return false; } }
+        var int i = 0;
+        while (i < text.byteLength()) {
+            int b = text.byteAt(i);
+            if (b <= 32 || b == 127) { return false; }
+            i = i + 1;
+        }
+        return true;
+    }
+}
