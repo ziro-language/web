@@ -44,7 +44,7 @@ public class RateLimit {
         return this;
     }
 
-    public fn middleware(): fn(Request, Next): Result<Response, Error> {
+    public fn middleware(): fn(Request, Next): Result<Response> {
         return fn(Request req, Next next) {
             int wait = this.take(this.key(req), Clock::nanos());
             if (wait == 0) { return next.run(req); }
@@ -67,7 +67,7 @@ public class RateLimit {
 
     // Forgets the clients whose whole count is free, now and then.
     fn sweep(int now): void {
-        this.sinceSweep = this.sinceSweep + 1;
+        this.sinceSweep++;
         if (this.sinceSweep < 1000 || this.sinceSweep < this.free.length()) { return; }
         this.sinceSweep = 0;
         foreach (this.free.keys() as client) {

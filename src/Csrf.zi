@@ -18,7 +18,7 @@ public class Csrf {
     /// trusted are other sites that may send such requests, each as its origin: "https://admin.example.com".
     public constructor(List<string>? trusted = null) { this.trusted = trusted; }
 
-    public fn middleware(): fn(Request, Next): Result<Response, Error> {
+    public fn middleware(): fn(Request, Next): Result<Response> {
         return fn(Request req, Next next) {
             if (this.allows(req)) { return next.run(req); }
             return Ok(Response::text("403 This request came from another site").withStatus(403));

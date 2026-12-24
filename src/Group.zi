@@ -8,10 +8,10 @@ public class Group {
     internal Router table;
     // What answers a browser's question before a request from another site, for paths with no OPTIONS route.
     internal Router preflights;
-    internal List<fn(Request, Next): Result<Response, Error>> steps = [];
+    internal List<fn(Request, Next): Result<Response>> steps = [];
 
     // What makes a response of an error; the app's counts for every group.
-    internal var fn(Request, Error): Response failed = fn(Request req, Error e) => App::plainFailure(req, e);
+    internal var fn(Request, Error): Response failed = App::plainFailure;
 
     internal constructor(string prefix, Group? parent, Router table, Router preflights) {
         this.prefix = prefix;
@@ -30,21 +30,21 @@ public class Group {
     ///     return Ok(res.withHeader("X-Frame-Options", "DENY"));
     /// });
     /// ```
-    public fn use(fn(Request, Next): Result<Response, Error> step): void { this.steps.push(step); }
+    public fn use(fn(Request, Next): Result<Response> step): void { this.steps.push(step); }
 
-    public fn get(string path, fn(Request): Result<Response, Error> handler): void { this.route("GET", path, handler); }
-    public fn post(string path, fn(Request): Result<Response, Error> handler): void { this.route("POST", path, handler); }
-    public fn put(string path, fn(Request): Result<Response, Error> handler): void { this.route("PUT", path, handler); }
-    public fn patch(string path, fn(Request): Result<Response, Error> handler): void { this.route("PATCH", path, handler); }
-    public fn delete(string path, fn(Request): Result<Response, Error> handler): void { this.route("DELETE", path, handler); }
+    public fn get(string path, fn(Request): Result<Response> handler): void { this.route("GET", path, handler); }
+    public fn post(string path, fn(Request): Result<Response> handler): void { this.route("POST", path, handler); }
+    public fn put(string path, fn(Request): Result<Response> handler): void { this.route("PUT", path, handler); }
+    public fn patch(string path, fn(Request): Result<Response> handler): void { this.route("PATCH", path, handler); }
+    public fn delete(string path, fn(Request): Result<Response> handler): void { this.route("DELETE", path, handler); }
 
     /// A route for any method. ":name" in the path matches one part and "*name" at its end matches the rest; the handler
     /// reads them with req.param("name").
-    public fn route(string method, string path, fn(Request): Result<Response, Error> handler): void {
+    public fn route(string method, string path, fn(Request): Result<Response> handler): void {
         string whole = this.prefix + Group::slashed(path);
         List<Group> chain = this.chain();
         this.table.route(method, whole, fn(Request req) => Ok(this.finished(req, new Next(chain, handler).run(req))));
-        fn(Request): Result<Response, Error> nothing = fn(Request req) => Ok(Response::text("").withStatus(204));
+        fn(Request): Result<Response> nothing = fn(Request req) => Ok(Response::text("").withStatus(204));
         this.preflights.route("OPTIONS", whole, fn(Request req) => Ok(this.finished(req, new Next(chain, nothing).run(req))));
     }
 
@@ -68,7 +68,7 @@ public class Group {
         this.route("GET", Group::slashed(path) + "/*path", fn(Request req) => Ok(files.answer(req, req.param("path") ?? "")));
     }
 
-    internal fn finished(Request request, Result<Response, Error> result): Response {
+    internal fn finished(Request request, Result<Response> result): Response {
         match (result) {
             Ok(response) => { return response; },
             Err(e) => {

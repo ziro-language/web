@@ -85,7 +85,7 @@ class Checks {
         while (i < text.byteLength()) {
             int b = text.byteAt(i);
             if (b <= 32 || b == 127) { return false; }
-            i = i + 1;
+            i++;
         }
         return true;
     }

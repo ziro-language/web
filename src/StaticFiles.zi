@@ -76,7 +76,7 @@ class StaticFiles {
         while (i < n) {
             int b = part.byteAt(i);
             if (b < 32 || b == 127 || b == 92 || b == 58 || b == 47) { return false; }
-            i = i + 1;
+            i++;
         }
         string stem = part.split(".").get(0).trim().toUpper();
         if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" || stem == "CONIN$" || stem == "CONOUT$") { return false; }

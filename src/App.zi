@@ -6,10 +6,10 @@ import Std.Tls.TlsConfig;
 /// ```zi
 /// App app = new App();
 /// app.use(new Csrf().middleware());
-/// app.get("/", fn(Request req) => home(req));
+/// app.get("/", home);
 /// app.group("/admin", fn(Group admin) {
-///     admin.use(fn(Request req, Next next) => onlyStaff(req, next));
-///     admin.get("/users", fn(Request req) => listUsers(req));   // GET /admin/users
+///     admin.use(onlyStaff);
+///     admin.get("/users", listUsers);   // GET /admin/users
 /// });
 /// app.files("/assets", "public");
 /// try app.listen("127.0.0.1", 8080);
@@ -24,7 +24,7 @@ public class App extends Group {
 
     /// The page for a path no route has, in place of a plain 404. Give it its status:
     /// Ok(Response::html(page).withStatus(404)).
-    public fn notFound(fn(Request): Result<Response, Error> handler): App {
+    public fn notFound(fn(Request): Result<Response> handler): App {
         this.table.otherwise(fn(Request req) => Ok(this.finished(req, handler(req))));
         return this;
     }
@@ -46,10 +46,10 @@ public class App extends Group {
 
     /// Serves the app until listening fails. "127.0.0.1" takes connections from this computer only, "0.0.0.0" from
     /// anywhere.
-    public fn listen(string address, int port): Result<void, Error> { return HttpServer::listen(address, port, this.toRouter()); }
+    public fn listen(string address, int port): Result<void> { return HttpServer::listen(address, port, this.toRouter()); }
 
     /// The same over HTTPS.
-    public fn listenTls(string address, int port, TlsConfig tls): Result<void, Error> {
+    public fn listenTls(string address, int port, TlsConfig tls): Result<void> {
         return HttpServer::listenTls(address, port, this.toRouter(), tls);
     }
 

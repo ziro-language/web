@@ -30,9 +30,9 @@ public class Cors {
         this.maxAge = maxAge;
     }
 
-    public fn middleware(): fn(Request, Next): Result<Response, Error> { return fn(Request req, Next next) => this.answer(req, next); }
+    public fn middleware(): fn(Request, Next): Result<Response> { return this.answer; }
 
-    fn answer(Request req, Next next): Result<Response, Error> {
+    fn answer(Request req, Next next): Result<Response> {
         string? origin = req.header("Origin");
         bool asks = req.method() == "OPTIONS" && req.header("Access-Control-Request-Method") != null;
         var Response response = Response::text("").withStatus(204);

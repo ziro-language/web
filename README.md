@@ -16,27 +16,27 @@ class SignUp {
     public string? phone = null;
 }
 
-fn signUp(Request req): Result<Response, Error> {
+fn signUp(Request req): Result<Response> {
     SignUp data = try Input::read<SignUp>(req);
     return Ok(Response::text("Welcome, ${data.name}").withStatus(201));
 }
 
-fn onlyStaff(Request req, Next next): Result<Response, Error> {
+fn onlyStaff(Request req, Next next): Result<Response> {
     if (req.header("X-Staff-Key") != "secret") return Ok(Response::status(403));
     req.keep("user", "staff");
     return next.run(req);
 }
 
-fn main(): Result<void, Error> {
+fn main(): Result<void> {
     App app = new App();
     app.use(new Csrf().middleware());
     app.use(RateLimit::perMinute(300).middleware());
 
     app.get("/", fn(Request req) => Ok(Response::html("<h1>Hello</h1>")));
-    app.post("/sign-up", fn(Request req) => signUp(req));
+    app.post("/sign-up", signUp);
 
     app.group("/staff", fn(Group staff) {
-        staff.use(fn(Request req, Next next) => onlyStaff(req, next));
+        staff.use(onlyStaff);
         staff.get("/users/:id", fn(Request req) => Ok(Response::text("${req.kept("user") ?? ""} sees ${req.param("id") ?? ""}")));
     });
 
