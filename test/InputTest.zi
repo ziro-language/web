@@ -17,8 +17,8 @@ class SignUp {
     @Email public string email = "";
     @Length(min: 4) public string password = "";
     @Same("password", message: "does not repeat the password") public string again = "";
-    @Range(1, 5) public int year = 1;
-    @OneOf("student, lecturer") public string role = "student";
+    @Range(1, 5) public int rating = 1;
+    @OneOf("card, transfer") public string payment = "card";
     public Level level = Level::FIRST;
     public bool news = true;
     public decimal? fee = null;
@@ -34,7 +34,7 @@ class Other { @Length(min: 50) public string name = ""; }
 fn form(string body): Request { return new Request("POST", "/", "", ["Content-Type"], ["application/x-www-form-urlencoded"], Bytes::of(body)); }
 fn json(string body): Request { return new Request("POST", "/", "", ["Content-Type"], ["application/json; charset=utf-8"], Bytes::of(body)); }
 
-fn good(): string { return "name=Ad%C3%A1&email=ada%40example.com&password=+pw+&again=+pw+&year=3&role=lecturer&level=200"; }
+fn good(): string { return "name=Ad%C3%A1&email=ada%40example.com&password=+pw+&again=+pw+&rating=3&payment=transfer&level=200"; }
 
 fn problems(Result<SignUp, Invalid> read): string {
     match (read) {
@@ -48,7 +48,7 @@ fn aGoodFormFillsTheClass(): Result<void, Error> {
     SignUp s = try Input::read<SignUp>(form(good() + "&fee=1500.50&born=2004-02-29&due=2026-12-24T18%3A30&admin=1"));
     assertEquals("Adá", s.name);
     assertEquals(" pw ", s.password);
-    assertEquals(3, s.year);
+    assertEquals(3, s.rating);
     assert(s.level == Level::SECOND);
     // A box that was not ticked.
     assert(!s.news);
@@ -66,16 +66,16 @@ fn aGoodFormFillsTheClass(): Result<void, Error> {
 
 @Test
 fn everyProblemIsNamed(): void {
-    assertEquals("name is required; email is required; password is required; again is required; year is required; role is required",
+    assertEquals("name is required; email is required; password is required; again is required; rating is required; payment is required",
         problems(Input::read<SignUp>(form(""))));
-    match (Input::read<SignUp>(form("name=A&email=ada%40home&password=abcd&again=abce&year=9&role=dean&level=100&phone=12&fee=x&born=2026-02-30"))) {
+    match (Input::read<SignUp>(form("name=A&email=ada%40home&password=abcd&again=abce&rating=9&payment=cash&level=100&phone=12&fee=x&born=2026-02-30"))) {
         Ok(s) => { fail("accepted"); },
         Err(bad) => {
             assertEquals("must be at least 2 characters", bad.of("name") ?? "");
             assertEquals("must be an email address", bad.of("email") ?? "");
             assertEquals("does not repeat the password", bad.of("again") ?? "");
-            assertEquals("must be between 1 and 5", bad.of("year") ?? "");
-            assertEquals("must be one of: student, lecturer", bad.of("role") ?? "");
+            assertEquals("must be between 1 and 5", bad.of("rating") ?? "");
+            assertEquals("must be one of: card, transfer", bad.of("payment") ?? "");
             assertEquals("must be at least 7 characters", bad.of("phone") ?? "");
             assertEquals("must be a number", bad.of("fee") ?? "");
             assertEquals("must be a date, as in 2026-12-24", bad.of("born") ?? "");
@@ -90,12 +90,12 @@ fn everyProblemIsNamed(): void {
 
 @Test
 fn jsonKeepsItsKinds(): Result<void, Error> {
-    string body = "{\"name\": \"Ada\", \"email\": \"a@b.co\", \"password\": \"abcd\", \"again\": \"abcd\", \"year\": 2, \"role\": \"student\", \"level\": 100, \"news\": true, \"fee\": 10.25, \"phone\": null, \"tags\": [\"x\"]}";
+    string body = "{\"name\": \"Ada\", \"email\": \"a@b.co\", \"password\": \"abcd\", \"again\": \"abcd\", \"rating\": 2, \"payment\": \"card\", \"level\": 100, \"news\": true, \"fee\": 10.25, \"phone\": null, \"tags\": [\"x\"]}";
     SignUp s = try Input::read<SignUp>(json(body));
     assertEquals("10.25", (s.fee ?? 0).toString());
     assert(s.news);
-    assertEquals("name must be text; year must be a whole number", problems(Input::read<SignUp>(json(body.replace("\"Ada\"", "5").replace("\"year\": 2", "\"year\": \"2\"")))));
-    assertEquals("year must be a whole number", problems(Input::read<SignUp>(json(body.replace("\"year\": 2", "\"year\": 2.5")))));
+    assertEquals("name must be text; rating must be a whole number", problems(Input::read<SignUp>(json(body.replace("\"Ada\"", "5").replace("\"rating\": 2", "\"rating\": \"2\"")))));
+    assertEquals("rating must be a whole number", problems(Input::read<SignUp>(json(body.replace("\"rating\": 2", "\"rating\": 2.5")))));
     assertEquals("the body is not valid JSON", problems(Input::read<SignUp>(json("{"))));
     assertEquals("the body must be a JSON object", problems(Input::read<SignUp>(json("[]"))));
     return Ok();

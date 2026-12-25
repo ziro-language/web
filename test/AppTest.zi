@@ -2,6 +2,7 @@ import App;
 import Group;
 import Invalid;
 import Next;
+import Std.Db.NotFound;
 import Std.Http.{Request, Response};
 import Std.Test.{assert, assertEquals};
 
@@ -81,6 +82,8 @@ fn missingPagesAndErrorsHaveTheirOwnAnswers(): void {
         bad.add("name", "is taken");
         return Err(bad);
     });
+    app.get("/gone", fn(Request req): Result<Response, Error> => Err(new NotFound("orders has no row with id 9")));
+    assertEquals("404 404 Not Found", show(app, "GET", "/gone"));
     app.notFound(fn(Request req) => Ok(Response::text("nothing at " + req.path()).withStatus(404)));
     assertEquals("404 nothing at /x", show(app, "GET", "/x"));
     assertEquals("422 {\"errors\":{\"name\":\"is taken\"}}", show(app, "GET", "/invalid"));

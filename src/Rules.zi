@@ -10,7 +10,7 @@ public attribute(on: fields) Range(int min, int max, string message = "");
 /// The text must have the form of an email address. Whether the address exists only a mail to it can tell.
 public attribute(on: fields) Email(string message = "");
 
-/// The text must be one of these, separated by commas: @OneOf("student, lecturer").
+/// The text must be one of these, separated by commas: @OneOf("card, transfer").
 public attribute(on: fields) OneOf(string values, string message = "");
 
 /// The value must be the same as another field's: @Same("password") on a field that repeats the password.

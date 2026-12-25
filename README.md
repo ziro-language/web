@@ -49,7 +49,7 @@ fn main(): Result<void> {
 
 `get`, `post`, `put`, `patch`, `delete`, or `route(method, path, handler)` for any other. In a path, `:name` matches one part and `*name` at the end matches all that is left; `req.param("name")` reads them. A group gives its routes the same start of the path and the same middleware, and groups go inside groups.
 
-`app.notFound(handler)` answers paths that no route has. `app.onError(handler)` makes the response when a handler returns `Err`.
+`app.notFound(handler)` answers paths that no route has. `app.onError(handler)` makes the response when a handler returns `Err`; without it, a `NotFound` from the database gives 404 and any other error 500.
 
 ## Middleware
 

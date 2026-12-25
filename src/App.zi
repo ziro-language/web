@@ -1,3 +1,4 @@
+import Std.Db.NotFound;
 import Std.Http.{HttpLimits, HttpServer, Request, Response, Router};
 import Std.Tls.TlsConfig;
 
@@ -30,7 +31,8 @@ public class App extends Group {
     }
 
     /// The answer when a handler or middleware returns Err. Without this, an Invalid input gives 422 with its problems
-    /// as JSON, and any other error is written to standard error and gives a plain 500.
+    /// as JSON, a NotFound (a row that is not in the database) gives 404, and any other error is written to standard
+    /// error and gives a plain 500.
     public fn onError(fn(Request, Error): Response handler): App {
         this.failed = handler;
         return this;
@@ -72,6 +74,7 @@ public class App extends Group {
 
     internal static fn plainFailure(Request request, Error e): Response {
         if (e is Invalid) { return e.response(); }
+        if (e is NotFound) { return Response::status(404); }
         Console::printErrorLine("web: " + request.method() + " " + request.path() + ": " + e.message());
         return Response::status(500);
     }
