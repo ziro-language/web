@@ -137,6 +137,14 @@ app.get("/report", report, timeout: 120);
 
 `HTTP_TIMEOUT` in the environment, or `[http] timeout` in `zi.toml`, sets it for all of them. WebSockets and the time an upload takes to arrive do not count.
 
+Memory can have a limit too, so that one request cannot take all of the server's. There is none until you set it, with `[http] memory = "64 MB"` in `zi.toml` or `HTTP_MEMORY`, or in megabytes for one route:
+
+```zi
+app.get("/export", export, memory: 256);
+```
+
+A request that holds more is stopped and the visitor gets a 503. What it made and dropped again does not count. It is measured now and then, so a request can go somewhat over.
+
 Errors go to `Std.Log`, with the id of their request; `req.id()` gives it, for an error page. `app.logRequests()` adds a line for each request:
 
 ```

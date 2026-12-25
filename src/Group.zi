@@ -35,11 +35,14 @@ public class Group {
     /// timeout is how many seconds a request may take, 0 for no limit: app.get("/report", report, timeout: 120). Without it
     /// the limit is 30, or what HTTP_TIMEOUT or [http] timeout in zi.toml says. When the time is up the visitor gets a 503
     /// and the handler is stopped; see Request.timeLimit.
-    public fn get(string path, fn(Request): Result<Response> handler, int? timeout = null): void { this.route("GET", path, handler, timeout); }
-    public fn post(string path, fn(Request): Result<Response> handler, int? timeout = null): void { this.route("POST", path, handler, timeout); }
-    public fn put(string path, fn(Request): Result<Response> handler, int? timeout = null): void { this.route("PUT", path, handler, timeout); }
-    public fn patch(string path, fn(Request): Result<Response> handler, int? timeout = null): void { this.route("PATCH", path, handler, timeout); }
-    public fn delete(string path, fn(Request): Result<Response> handler, int? timeout = null): void { this.route("DELETE", path, handler, timeout); }
+    ///
+    /// memory is how many megabytes a request may hold at once: app.get("/export", export, memory: 256). There is no limit
+    /// unless HTTP_MEMORY or [http] memory in zi.toml sets one. A request that holds more is stopped in the same way.
+    public fn get(string path, fn(Request): Result<Response> handler, int? timeout = null, int? memory = null): void { this.route("GET", path, handler, timeout, memory); }
+    public fn post(string path, fn(Request): Result<Response> handler, int? timeout = null, int? memory = null): void { this.route("POST", path, handler, timeout, memory); }
+    public fn put(string path, fn(Request): Result<Response> handler, int? timeout = null, int? memory = null): void { this.route("PUT", path, handler, timeout, memory); }
+    public fn patch(string path, fn(Request): Result<Response> handler, int? timeout = null, int? memory = null): void { this.route("PATCH", path, handler, timeout, memory); }
+    public fn delete(string path, fn(Request): Result<Response> handler, int? timeout = null, int? memory = null): void { this.route("DELETE", path, handler, timeout, memory); }
 
     /// A WebSocket: a connection that stays open, on which the server and the page send each other messages. The
     /// middleware runs before it opens and can still answer otherwise, such as with 401; ws.request has the cookies and
@@ -63,10 +66,10 @@ public class Group {
 
     /// A route for any method. ":name" in the path matches one part and "*name" at its end matches the rest; the handler
     /// reads them with req.param("name").
-    public fn route(string method, string path, fn(Request): Result<Response> handler, int? timeout = null): void {
+    public fn route(string method, string path, fn(Request): Result<Response> handler, int? timeout = null, int? memory = null): void {
         string whole = this.prefix + Group::slashed(path);
         List<Group> chain = this.chain();
-        this.table.route(method, whole, fn(Request req) => Ok(this.finished(req, new Next(chain, handler).run(req))), timeout);
+        this.table.route(method, whole, fn(Request req) => Ok(this.finished(req, new Next(chain, handler).run(req))), timeout, memory);
         fn(Request): Result<Response> nothing = fn(Request req) => Ok(Response::text("").withStatus(204));
         this.preflights.route("OPTIONS", whole, fn(Request req) => Ok(this.finished(req, new Next(chain, nothing).run(req))));
     }
