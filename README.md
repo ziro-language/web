@@ -92,7 +92,7 @@ match (Input::read<SignUp>(req)) {
 
 **Other sites' scripts: `new Cors(["https://app.example.com"]).middleware()`**, on the app or on one group. Without it, scripts on other sites cannot read your answers.
 
-**Too many requests: `RateLimit::perMinute(60).middleware()`**, also `perSecond` and `perHour`. Clients are told apart by address, or by what you choose with `.by(...)`. The counts live in the program's memory.
+**Too many requests: `RateLimit::perMinute(60).middleware()`**, also `perSecond` and `perHour`. Clients are told apart by address, or by what you choose with `.by(...)`. The counts live in the program's memory; `.countedBy(redis.limit)`, with the package `redis`, makes several servers count together.
 
 Behind nginx or another proxy, call `app.behindProxy()`, or every visitor has the proxy's address.
 

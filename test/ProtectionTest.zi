@@ -116,3 +116,21 @@ fn allowed(): Result<int, Error> {
     }
     return Ok(n);
 }
+
+class Broken implements Error { public fn message(): string { return "away (a test)"; } }
+
+@Test
+fn aLimitCanCountElsewhere(): void {
+    App app = new App();
+    app.use(RateLimit::perMinute(3).countedBy(fn(string client, int count, int seconds) {
+        assertEquals("3 60", "${count} ${seconds}");
+        if (client == "ada") return Ok(7);
+        if (client == "bola") return Err(new Broken());
+        return Ok(0);
+    }).by(fn(Request req) => req.header("X-User") ?? "").middleware());
+    app.get("/", fn(Request req) => Ok(Response::text("hi")));
+    foreach (["ada": "429 7", "bola": "200 ", "eve": "200 "] as user => expected) {
+        Response res = app.answer(new Request("GET", "/", "", ["X-User"], [user], new Bytes(0)));
+        assertEquals(expected, "${res.statusCode()} ${res.header("Retry-After") ?? ""}");
+    }
+}

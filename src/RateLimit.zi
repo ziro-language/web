@@ -13,13 +13,18 @@ import Std.Time.Clock;
 /// ```
 ///
 /// A client may use its whole count at once; it then comes back one request at a time, spread evenly over the period.
-/// The counts are in this program's memory: they start again with it, and two servers count apart.
+/// The counts are in this program's memory: they start again with it, and two servers count apart. countedBy lets
+/// them count together.
 public class RateLimit {
     int count;
     // Nanoseconds: the whole period, and the time one request takes to come back.
     int period;
     int each;
+    int seconds;
     var fn(Request): string key = fn(Request req) => req.address();
+    // Counts somewhere else: a client, the count and the seconds give the seconds to wait.
+    var fn(string, int, int): Result<int> shared = fn(string client, int count, int seconds) => Ok(0);
+    var bool isShared = false;
     // For each client, the moment its whole count is free again.
     Map<string, int> free = new Map<string, int>();
     Channel<bool> lock = new Channel<bool>(1);
@@ -28,6 +33,7 @@ public class RateLimit {
     constructor(int count, int seconds) {
         if (count < 1) { Panic::fail("web: a rate limit must allow at least one request"); }
         this.count = count;
+        this.seconds = seconds;
         this.period = seconds * 1000000000;
         this.each = this.period / count;
         match (this.lock.send(true)) { Ok => {}, Err(ignored) => {}, };
@@ -44,12 +50,32 @@ public class RateLimit {
         return this;
     }
 
+    /// Keeps the counts outside this program, so that several servers count together: countedBy(redis.limit), with the
+    /// package redis. The function gets the client, the count and the seconds, and gives how many seconds the client must
+    /// wait, or 0. When it fails, this server counts by itself and says so on standard error.
+    public fn countedBy(fn(string, int, int): Result<int> counter): RateLimit {
+        this.shared = counter;
+        this.isShared = true;
+        return this;
+    }
+
     public fn middleware(): fn(Request, Next): Result<Response> {
         return fn(Request req, Next next) {
-            int wait = this.take(this.key(req), Clock::nanos());
+            int wait = this.waitOf(this.key(req));
             if (wait == 0) { return next.run(req); }
-            return Ok(Response::status(429).withHeader("Retry-After", ((wait + 999999999) / 1000000000).toString()));
+            return Ok(Response::status(429).withHeader("Retry-After", wait.toString()));
         };
+    }
+
+    // The seconds the client must wait, 0 when it may go on.
+    fn waitOf(string client): int {
+        if (this.isShared) {
+            match (this.shared(client, this.count, this.seconds)) {
+                Ok(wait) => { return wait; }
+                Err(e) => { Console::printErrorLine("web: the rate limit counts in this program alone: " + e.message()); }
+            }
+        }
+        return (this.take(client, Clock::nanos()) + 999999999) / 1000000000;
     }
 
     /// Counts one request of the client at the time (nanoseconds): 0 when it may go on, else how long until it may.
