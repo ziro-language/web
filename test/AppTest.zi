@@ -3,7 +3,9 @@ import Group;
 import Invalid;
 import Next;
 import Std.Db.NotFound;
-import Std.Http.{Request, Response};
+import Std.Http.{HttpClient, HttpServer, Request, Response};
+import Std.Tasks.Tasks;
+import Std.Time.Clock;
 import Std.Test.{assert, assertEquals};
 
 fn say(string text): Result<Response, Error> { return Ok(Response::text(text)); }
@@ -20,6 +22,26 @@ fn show(App app, string method, string path): string {
 }
 
 fn textOf(Response res): string { match (res.bodyBytes().toString()) { Ok(t) => { return t; }, Err(e) => { return "?"; }, }; }
+
+@Test
+fn aRouteCanHaveItsOwnTimeLimit(): Result<void> {
+    App app = new App().logRequests();
+    app.group("/reports", fn(Group reports) {
+        reports.get("/slow", fn(Request req) {
+            while (Tasks::sleep(20)) {}
+            return say("late");
+        }, timeout: 1);
+        reports.get("/quick", fn(Request req) => say(req.id()), timeout: 0);
+    });
+    Job server = spawn HttpServer::listen("127.0.0.1", 28321, app.toRouter());
+    Tasks::sleep(50);
+    HttpClient http = try HttpClient::create();
+    int from = Clock::millis();
+    assertEquals((try http.get("http://127.0.0.1:28321/reports/slow")).status, 503);
+    assert(Clock::millis() - from < 1900);
+    assertEquals((try (try http.get("http://127.0.0.1:28321/reports/quick")).text()).length(), 8);
+    return Ok();
+}
 
 @Test
 fn groupsJoinTheirPaths(): void {

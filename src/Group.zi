@@ -1,4 +1,4 @@
-import Std.Http.{Request, Response, Router};
+import Std.Http.{Request, Response, Router, WebSocket};
 import Std.Io.Directory;
 
 /// Routes that share the start of their path and their middleware. App::group makes one.
@@ -32,18 +32,41 @@ public class Group {
     /// ```
     public fn use(fn(Request, Next): Result<Response> step): void { this.steps.push(step); }
 
-    public fn get(string path, fn(Request): Result<Response> handler): void { this.route("GET", path, handler); }
-    public fn post(string path, fn(Request): Result<Response> handler): void { this.route("POST", path, handler); }
-    public fn put(string path, fn(Request): Result<Response> handler): void { this.route("PUT", path, handler); }
-    public fn patch(string path, fn(Request): Result<Response> handler): void { this.route("PATCH", path, handler); }
-    public fn delete(string path, fn(Request): Result<Response> handler): void { this.route("DELETE", path, handler); }
+    /// timeout is how many seconds a request may take, 0 for no limit: app.get("/report", report, timeout: 120). Without it
+    /// the limit is 30, or what HTTP_TIMEOUT or [http] timeout in zi.toml says. When the time is up the visitor gets a 503
+    /// and the handler is stopped; see Request.timeLimit.
+    public fn get(string path, fn(Request): Result<Response> handler, int? timeout = null): void { this.route("GET", path, handler, timeout); }
+    public fn post(string path, fn(Request): Result<Response> handler, int? timeout = null): void { this.route("POST", path, handler, timeout); }
+    public fn put(string path, fn(Request): Result<Response> handler, int? timeout = null): void { this.route("PUT", path, handler, timeout); }
+    public fn patch(string path, fn(Request): Result<Response> handler, int? timeout = null): void { this.route("PATCH", path, handler, timeout); }
+    public fn delete(string path, fn(Request): Result<Response> handler, int? timeout = null): void { this.route("DELETE", path, handler, timeout); }
+
+    /// A WebSocket: a connection that stays open, on which the server and the page send each other messages. The
+    /// middleware runs before it opens and can still answer otherwise, such as with 401; ws.request has the cookies and
+    /// what middleware kept.
+    ///
+    /// ```zi
+    /// app.socket("/live", fn(WebSocket ws) {
+    ///     while (true) {
+    ///         string? text = try ws.receive();
+    ///         if (text == null) return Ok();   // the browser left
+    ///         try ws.send("got " + text);
+    ///     }
+    /// });
+    /// ```
+    ///
+    /// It closes when the handler ends. Pages of other websites are refused, except the origins in allow, each written
+    /// as "https://admin.example.com". compress shrinks messages of 256 bytes and more.
+    public fn socket(string path, fn(WebSocket): Result<void> handler, List<string>? allow = null, bool compress = false): void {
+        this.route("GET", path, fn(Request req) => Ok(WebSocket::accept(req, handler, allow, compress)));
+    }
 
     /// A route for any method. ":name" in the path matches one part and "*name" at its end matches the rest; the handler
     /// reads them with req.param("name").
-    public fn route(string method, string path, fn(Request): Result<Response> handler): void {
+    public fn route(string method, string path, fn(Request): Result<Response> handler, int? timeout = null): void {
         string whole = this.prefix + Group::slashed(path);
         List<Group> chain = this.chain();
-        this.table.route(method, whole, fn(Request req) => Ok(this.finished(req, new Next(chain, handler).run(req))));
+        this.table.route(method, whole, fn(Request req) => Ok(this.finished(req, new Next(chain, handler).run(req))), timeout);
         fn(Request): Result<Response> nothing = fn(Request req) => Ok(Response::text("").withStatus(204));
         this.preflights.route("OPTIONS", whole, fn(Request req) => Ok(this.finished(req, new Next(chain, nothing).run(req))));
     }

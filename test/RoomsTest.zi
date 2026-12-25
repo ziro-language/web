@@ -1,0 +1,130 @@
+import App;
+import Group;
+import Next;
+import Rooms;
+import Std.Http.{HttpServer, Request, Response, WebSocket};
+import Std.Tasks.{Channel, Tasks};
+import Std.Test.{assert, assertEquals};
+
+// Two servers of one app, and a relay between them in place of Redis.
+fn serve(int port, Rooms rooms): void {
+    App app = new App();
+    app.group("/rooms", fn(Group inside) {
+        inside.use(fn(Request req, Next next) {
+            string? user = req.header("X-User");
+            if (user == null) return Ok(Response::status(401));
+            req.keep("user", user);
+            return next.run(req);
+        });
+        inside.socket("/:room", fn(WebSocket ws) {
+            string room = ws.request.param("room") ?? "";
+            string user = ws.request.kept("user") ?? "";
+            try rooms.join(room, ws);
+            try rooms.join("everyone", ws);
+            try ws.send("welcome " + user);
+            while (true) {
+                string? text = try ws.receive();
+                if (text == null) return Ok();
+                if (text == "leave") rooms.leave(room, ws);
+                rooms.send(room, user + ": " + text, except: ws);
+                try ws.send("sent");
+            }
+        });
+    });
+    Job server = spawn HttpServer::listen("127.0.0.1", port, app.toRouter());
+    Tasks::sleep(50);
+}
+
+fn heard(WebSocket ws): Result<string> { return Ok((try ws.receive()) ?? "(closed)"); }
+
+fn enter(int port, string room, string user): Result<WebSocket> {
+    WebSocket ws = try WebSocket::connect("ws://127.0.0.1:${port}/rooms/${room}", ["X-User": user]);
+    assertEquals(try heard(ws), "welcome " + user);
+    return Ok(ws);
+}
+
+@Test
+fn aMessageReachesTheRoomOnly(): Result<void> {
+    Rooms rooms = new Rooms();
+    serve(28311, rooms);
+    WebSocket ada = try enter(28311, "red", "ada");
+    WebSocket ben = try enter(28311, "red", "ben");
+    WebSocket cleo = try enter(28311, "blue", "cleo");
+    assertEquals(rooms.count("red"), 2);
+    assertEquals(rooms.count("everyone"), 3);
+
+    try ada.send("hi");
+    assertEquals(try heard(ada), "sent");
+    assertEquals(try heard(ben), "ada: hi");
+    rooms.sendObject("everyone", ["n": 1]);
+    assertEquals(try heard(ada), "{\"n\":1}");
+    assertEquals(try heard(ben), "{\"n\":1}");
+    assertEquals(try heard(cleo), "{\"n\":1}");
+
+    try ben.send("leave");
+    assertEquals(try heard(ben), "sent");
+    assertEquals(try heard(ada), "ben: leave");
+    assertEquals(rooms.count("red"), 1);
+
+    ada.dispose();
+    Tasks::sleep(50);
+    assertEquals(rooms.count("red"), 0);
+    assertEquals(rooms.count("everyone"), 2);
+    ben.dispose();
+    cleo.dispose();
+    return Ok();
+}
+
+@Test
+fn middlewareAnswersFirst(): Result<void> {
+    serve(28312, new Rooms());
+    match (WebSocket::connect("ws://127.0.0.1:28312/rooms/red")) {
+        Ok(ws) => { assert(false); }
+        Err(e) => { assert(e.message().contains("401")); }
+    }
+    return Ok();
+}
+
+@Test
+fn aRelayJoinsTwoServers(): Result<void> {
+    // What a relay's servers listen on; each message goes to all of them, the one that sent it included.
+    Channel<string> one = new Channel<string>(10);
+    Channel<string> two = new Channel<string>(10);
+    fn(string): Result<void> toBoth = fn(string message) {
+        try one.send(message);
+        try two.send(message);
+        return Ok();
+    };
+    Rooms first = new Rooms("shop").sharedBy(fn(string name, Channel<string> incoming) {
+        assertEquals(name, "shop");
+        Job j = spawn pass(one, incoming);
+        return toBoth;
+    });
+    Rooms second = new Rooms("shop").sharedBy(fn(string name, Channel<string> incoming) {
+        Job j = spawn pass(two, incoming);
+        return toBoth;
+    });
+    serve(28313, first);
+    serve(28314, second);
+    WebSocket ada = try enter(28313, "h%C3%A4user%20red", "ada");
+    WebSocket ben = try enter(28314, "h%C3%A4user%20red", "ben");
+    try ada.send("one");
+    assertEquals(try heard(ada), "sent");
+    assertEquals(try heard(ben), "ada: one");
+    assertEquals(first.count("häuser red"), 1);
+    // Once, although the relay gives it back to the first server too.
+    second.send("everyone", "");
+    assertEquals(try heard(ada), "");
+    assertEquals(try heard(ben), "");
+    ada.dispose();
+    ben.dispose();
+    return Ok();
+}
+
+fn pass(Channel<string> from, Channel<string> to): Result<void> {
+    while (true) {
+        string? message = from.receive();
+        if (message == null) return Ok();
+        try to.send(message);
+    }
+}

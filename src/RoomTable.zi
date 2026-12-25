@@ -1,0 +1,49 @@
+import Std.Http.WebSocket;
+
+// Who is in which room, and which rooms each socket is in.
+class RoomTable {
+    Map<string, Map<int, WebSocket>> rooms = new Map<string, Map<int, WebSocket>>();
+    Map<int, List<string>> joined = new Map<int, List<string>>();
+    // Sends a message to the other servers.
+    public var fn(string): Result<void> publish = fn(string text) => Ok();
+
+    public constructor() {}
+
+    // True for a socket that has not been in any room.
+    public fn add(string room, WebSocket ws): bool {
+        Map<int, WebSocket> members = this.rooms.get(room) ?? new Map<int, WebSocket>();
+        this.rooms.set(room, members);
+        List<string>? known = this.joined.get(ws.id);
+        List<string> names = known ?? [];
+        if (!members.has(ws.id)) names.push(room);
+        members.set(ws.id, ws);
+        this.joined.set(ws.id, names);
+        return known == null;
+    }
+
+    public fn remove(string room, WebSocket ws): void {
+        this.drop(room, ws);
+        List<string>? names = this.joined.get(ws.id);
+        if (names != null) this.joined.set(ws.id, names.filter(fn(string name) => name != room));
+    }
+
+    public fn forget(WebSocket ws): void {
+        foreach (this.joined.get(ws.id) ?? [] as room) this.drop(room, ws);
+        this.joined.remove(ws.id);
+    }
+
+    public fn of(string room): List<WebSocket> {
+        List<WebSocket> out = [];
+        Map<int, WebSocket>? members = this.rooms.get(room);
+        if (members == null) return out;
+        foreach (members as id => ws) out.push(ws);
+        return out;
+    }
+
+    fn drop(string room, WebSocket ws): void {
+        Map<int, WebSocket>? members = this.rooms.get(room);
+        if (members == null) return;
+        members.remove(ws.id);
+        if (members.length() == 0) this.rooms.remove(room);
+    }
+}

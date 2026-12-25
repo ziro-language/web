@@ -1,0 +1,123 @@
+import Std.Http.WebSocket;
+import Std.Json.Json;
+import Std.Log.Log;
+import Std.Math.Random;
+import Std.Tasks.{Borrowed, Channel, Pool};
+
+/// WebSockets in named rooms, to send one message to everyone in a room.
+///
+/// ```zi
+/// Rooms rooms = new Rooms();
+/// app.socket("/orders/:id", fn(WebSocket ws) {
+///     try rooms.join("order:" + (ws.request.param("id") ?? ""), ws);
+///     return ws.wait();
+/// });
+/// app.post("/orders/:id/ship", fn(Request req) {
+///     rooms.send("order:" + (req.param("id") ?? ""), "shipped");
+///     return Ok(Response::redirect("/orders"));
+/// });
+/// ```
+///
+/// A room is there while someone is in it. A socket leaves its rooms by itself when it closes. Sending waits for nobody:
+/// a socket more than 1 MB behind (HttpLimits.maxBehindBytes) is disconnected.
+///
+/// The rooms are in this program's memory. With several servers, sharedBy joins them.
+public class Rooms {
+    string name;
+    // This server among the others, whose messages it gets back too.
+    string server = Random::token();
+    // One task at a time has the table.
+    Pool<RoomTable> table = new Pool<RoomTable>(fn() => Ok(new RoomTable()), 1);
+
+    /// The name is the channel that sharedBy uses. Two sets of rooms that are shared need two names.
+    public constructor(string name = "rooms") { this.name = name; }
+
+    /// Puts the socket in a room. An Err when the socket has already closed.
+    public fn join(string room, WebSocket ws): Result<void> {
+        var bool isNew = false;
+        using (Borrowed<RoomTable> b = this.open()) isNew = b.item.add(room, ws);
+        if (isNew) ws.whenClosed(fn() { this.forget(ws); });
+        return Ok();
+    }
+
+    /// Takes the socket out of a room; it stays open.
+    public fn leave(string room, WebSocket ws): void {
+        using (Borrowed<RoomTable> b = this.open()) b.item.remove(room, ws);
+    }
+
+    /// Sends a text to everyone in the room, but not to except: often the one it came from.
+    public fn send(string room, string text, WebSocket? except = null): void {
+        this.deliver(room, text, except);
+        match (this.publisher()("${this.server} ${room.byteLength()} ${room}${text}")) {
+            Ok => {}
+            Err(e) => { Log::warn("a message to a room reached this server only", ["room": room, "error": e.message()]); }
+        }
+    }
+
+    /// Sends a value as JSON; see Json::from.
+    public fn sendObject<T>(string room, T value, WebSocket? except = null): void { this.send(room, Json::from(value).toString(), except); }
+
+    /// How many sockets of this server are in the room.
+    public fn count(string room): int {
+        return this.members(room).length();
+    }
+
+    /// Joins the rooms of several servers: sharedBy(redis.relay), with the package redis. A message then reaches the
+    /// room on every server. When the relay fails, the servers go on by themselves and say so in the log.
+    ///
+    /// The relay gets the channel's name and a Channel to put the messages of all servers in, and gives the function that
+    /// sends one to all of them.
+    public fn sharedBy(fn(string, Channel<string>): fn(string): Result<void> relay): Rooms {
+        Channel<string> incoming = new Channel<string>(1000);
+        fn(string): Result<void> publish = relay(this.name, incoming);
+        using (Borrowed<RoomTable> b = this.open()) b.item.publish = publish;
+        Job listening = spawn this.listen(incoming);
+        return this;
+    }
+
+    // Hands on what the other servers sent: "server length roomtext".
+    fn listen(Channel<string> incoming): void {
+        while (true) {
+            string? message = incoming.receive();
+            if (message == null) return;
+            int first = message.byteIndexOf(" ");
+            if (first < 0 || message.byteSlice(0, first) == this.server) continue;
+            string rest = message.byteSlice(first + 1, message.byteLength());
+            int second = rest.byteIndexOf(" ");
+            if (second < 0) continue;
+            match (Int::parse(rest.byteSlice(0, second))) {
+                Ok(length) => {
+                    int start = second + 1;
+                    if (length < 0 || start + length > rest.byteLength()) continue;
+                    this.deliver(rest.byteSlice(start, start + length), rest.byteSlice(start + length, rest.byteLength()), null);
+                }
+                Err(ignored) => {}
+            }
+        }
+    }
+
+    fn deliver(string room, string text, WebSocket? except): void {
+        var List<WebSocket> sockets = this.members(room);
+        if (except != null) sockets = sockets.filter(fn(WebSocket ws) => ws.id != except.id);
+        WebSocket::sendAll(sockets, text);
+    }
+
+    fn forget(WebSocket ws): void {
+        using (Borrowed<RoomTable> b = this.open()) b.item.forget(ws);
+    }
+
+    fn members(string room): List<WebSocket> {
+        using (Borrowed<RoomTable> b = this.open()) return b.item.of(room);
+    }
+
+    fn publisher(): fn(string): Result<void> {
+        using (Borrowed<RoomTable> b = this.open()) return b.item.publish;
+    }
+
+    fn open(): Borrowed<RoomTable> {
+        match (this.table.borrow()) {
+            Ok(b) => { return b; }
+            Err(e) => { Panic::fail("web: " + e.message()); }
+        }
+    }
+}

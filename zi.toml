@@ -3,7 +3,7 @@ name = "web"
 version = "0.3.1"
 
 [compiler]
-requires = "0.7.0"
+requires = "0.8.0"
 
 [permissions]
 network = "listens for the requests your app answers"

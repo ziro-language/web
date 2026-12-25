@@ -1,5 +1,8 @@
 import Std.Db.NotFound;
 import Std.Http.{HttpLimits, HttpServer, Request, Response, Router};
+import Std.Log.Log;
+import Std.Tasks.Tasks;
+import Std.Time.Clock;
 import Std.Tls.TlsConfig;
 
 /// A web app: routes, groups of routes, middleware, and what answers when something is missing or fails.
@@ -20,6 +23,7 @@ import Std.Tls.TlsConfig;
 /// Add everything before listen.
 public class App extends Group {
     var int proxies = 0;
+    var bool logged = false;
 
     public constructor() { super("", null, new Router(), new Router()); }
 
@@ -31,8 +35,8 @@ public class App extends Group {
     }
 
     /// The answer when a handler or middleware returns Err. Without this, an Invalid input gives 422 with its problems
-    /// as JSON, a NotFound (a row that is not in the database) gives 404, and any other error is written to standard
-    /// error and gives a plain 500.
+    /// as JSON, a NotFound (a row that is not in the database) gives 404, and any other error is written to the
+    /// log and gives a plain 500.
     public fn onError(fn(Request, Error): Response handler): App {
         this.failed = handler;
         return this;
@@ -43,6 +47,12 @@ public class App extends Group {
     /// reach the app around the proxy, since they could then claim any address.
     public fn behindProxy(int proxies = 1): App {
         this.proxies = proxies;
+        return this;
+    }
+
+    /// Writes a line to the log for each request: GET /orders 200 12 ms.
+    public fn logRequests(): App {
+        this.logged = true;
         return this;
     }
 
@@ -62,7 +72,14 @@ public class App extends Group {
     public fn answer(Request request): Response {
         if (this.proxies > 0) { this.readProxy(request); }
         Next all = new Next([this], fn(Request req) => Ok(this.routed(req)));
-        return this.finished(request, all.run(request));
+        if (!this.logged) return this.finished(request, all.run(request));
+        int from = Clock::nanos();
+        Response response = this.finished(request, all.run(request));
+        // When its time was up, the visitor already has a 503.
+        var int status = response.statusCode();
+        if (Tasks::cancelled()) status = 503;
+        Log::info("${request.method()} ${request.path()} ${status} ${(Clock::nanos() - from) / 1000000} ms");
+        return response;
     }
 
     fn routed(Request request): Response {
@@ -75,7 +92,8 @@ public class App extends Group {
     internal static fn plainFailure(Request request, Error e): Response {
         if (e is Invalid) { return e.response(); }
         if (e is NotFound) { return Response::status(404); }
-        Console::printErrorLine("web: " + request.method() + " " + request.path() + ": " + e.message());
+        // One that was stopped has its line already.
+        if (!Tasks::cancelled()) Log::error(request.method() + " " + request.path(), e);
         return Response::status(500);
     }
 

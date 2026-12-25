@@ -82,6 +82,37 @@ match (Input::read<SignUp>(req)) {
 };
 ```
 
+## WebSockets
+
+A WebSocket is a connection that stays open, so the server can send to the page without being asked:
+
+```zi
+Rooms rooms = new Rooms();
+
+app.socket("/orders/:id", fn(WebSocket ws) {
+    try rooms.join("order:" + (ws.request.param("id") ?? ""), ws);
+    return ws.wait();
+});
+
+app.post("/orders/:id/ship", fn(Request req) {
+    string id = req.param("id") ?? "";
+    rooms.send("order:" + id, "shipped");
+    return Ok(Response::redirect("/orders/" + id));
+});
+```
+
+In the page: `new WebSocket("wss://" + location.host + "/orders/17").onmessage = e => alert(e.data)`.
+
+The handler has the socket until it returns. `ws.wait()` is for one that only sends; to answer what the page sends, loop over `ws.receive()`, which gives `null` once the page is gone. `sendObject` and `receiveObject<T>` speak JSON.
+
+Middleware runs before the connection opens, so a login check protects a socket like any other route, and `ws.request` has the cookies and what the middleware kept. Pages of other websites are refused; `allow: ["https://admin.example.com"]` lets one in. `compress: true` shrinks messages of 256 bytes and more.
+
+`rooms.send` waits for nobody. A socket that falls more than 1 MB behind is disconnected, and one that does not answer a ping within 30 seconds is closed; `HttpLimits` has these numbers.
+
+Rooms are in the program's memory. With several servers, `new Rooms().sharedBy(redis.relay)`, with the package `redis`, sends each message to the room on all of them.
+
+nginx passes WebSockets on only when told to: `proxy_http_version 1.1;`, `proxy_set_header Upgrade $http_upgrade;`, `proxy_set_header Connection "upgrade";` and `proxy_set_header Host $host;`.
+
 ## Static files
 
 `app.files("/assets", "public")` serves a folder. Browsers check each time whether their copy is still the newest; `maxAge: 31536000` lets them keep it a year, for files whose name changes with their content. Names that start with a dot (`.env`, `.git`) are never sent. Links inside the folder are followed, so do not put one there that leads to something private.
@@ -96,10 +127,26 @@ match (Input::read<SignUp>(req)) {
 
 Behind nginx or another proxy, call `app.behindProxy()`, or every visitor has the proxy's address.
 
+## Time limits and the log
+
+A request may take 30 seconds. After that the visitor gets a 503 and the handler is stopped: whatever it waits for gives an `Err`, a loop or function of yours that goes on is ended a second later, and `using` blocks close what they hold, so a transaction is rolled back. A route can have its own limit in seconds, 0 for none:
+
+```zi
+app.get("/report", report, timeout: 120);
+```
+
+`HTTP_TIMEOUT` in the environment, or `[http] timeout` in `zi.toml`, sets it for all of them. WebSockets and the time an upload takes to arrive do not count.
+
+Errors go to `Std.Log`, with the id of their request; `req.id()` gives it, for an error page. `app.logRequests()` adds a line for each request:
+
+```
+13:47:02 INFO  GET /orders 200 12 ms  request=8f3a51c0
+```
+
 ## Permissions
 
 It asks for `network`, to listen, and `files`, to read the folders you serve.
 
 ## Not here yet
 
-Parts of files (`Range`, for seeking in a video), compression, and WebSockets. A file is read into memory to be sent.
+Parts of files (`Range`, for seeking in a video), and compression of pages. A file is read into memory to be sent.
