@@ -1,7 +1,7 @@
 import Std.Http.WebSocket;
 import Std.Json.Json;
 import Std.Log.Log;
-import Std.Math.Random;
+import Std.Math.Uuid;
 import Std.Tasks.{Borrowed, Channel, Pool};
 
 /// WebSockets in named rooms, to send one message to everyone in a room.
@@ -25,7 +25,7 @@ import Std.Tasks.{Borrowed, Channel, Pool};
 public class Rooms {
     string name;
     // This server among the others, whose messages it gets back too.
-    string server = Random::token();
+    string server = Uuid::v4();
     // One task at a time has the table.
     Pool<RoomTable> table = new Pool<RoomTable>(fn() => Ok(new RoomTable()), 1);
 
