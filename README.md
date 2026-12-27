@@ -1,6 +1,6 @@
 # web
 
-The web framework for [Ziro](https://github.com/ziro-language/Zi-Lang): route groups, middleware, static files, checked input, and protection against other sites and too many requests. It works on `Std.Http`, so handlers are plain functions from a `Request` to a `Response`.
+The web framework for [Ziro](https://github.com/ziro-language/Ziro): route groups, middleware, static files, checked input, and protection against other sites and too many requests. It works on `Std.Http`, so handlers are plain functions from a `Request` to a `Response`.
 
 ```
 zi add web
