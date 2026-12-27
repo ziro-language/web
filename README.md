@@ -70,7 +70,7 @@ The first one added runs first. The app's run for every request, a group's for i
 
 - A field that can be null is optional; any other is required. A `bool` that was not sent is false.
 - Rules: `@Length(min:, max:)`, `@Range(min, max)`, `@Email`, `@OneOf("a, b")`, `@Same("password")`. Each takes a `message:` of your own.
-- `Input::readWith<T>(req, fn(T value, Invalid bad) { ... })` adds checks of your own, such as whether an address is taken.
+- `Input::readWith<T>(req, fn(T value, Invalid errors) { ... })` adds checks of your own, such as whether an address is taken.
 - Only the fields of the class are read, so a request cannot set anything else.
 
 What is wrong comes back as an `Invalid`, with a message for each field. With `try`, the client gets status 422 and `{"errors": {"email": "must be an email address"}}`. For a page, take it apart:
@@ -78,7 +78,7 @@ What is wrong comes back as an `Invalid`, with a message for each field. With `t
 ```zi
 match (Input::read<SignUp>(req)) {
     Ok(data) => { return create(data); },
-    Err(bad) => { return Ok(Response::html(signUpPage(bad)).withStatus(422)); },   // bad.of("email"), bad.input("email")
+    Err(e) => { return Ok(Response::html(signUpPage(e)).withStatus(422)); },   // e.of("email"), e.input("email")
 };
 ```
 
