@@ -5,15 +5,15 @@ import Next;
 import Std.Db.NotFound;
 import Std.Http.{HttpClient, HttpServer, Request, Response};
 import Std.Tasks.Tasks;
-import Std.Time.Clock;
 import Std.Test.{assert, assertEquals};
+import Std.Time.Clock;
 
 fn say(string text): Result<Response, Error> { return Ok(Response::text(text)); }
 
 fn mark(string name, Request req, Next next): Result<Response, Error> {
     req.keep("seen", (req.kept("seen") ?? "") + name);
     Response res = try next.run(req);
-    return Ok(res.withHeader("X-Back", (res.header("X-Back") ?? "") + name));
+    return res.withHeader("X-Back", (res.header("X-Back") ?? "") + name);
 }
 
 fn show(App app, string method, string path): string {
@@ -28,7 +28,7 @@ fn aRouteCanHaveItsOwnTimeLimit(): Result<void> {
     App app = new App().logRequests();
     app.group("/reports", fn(Group reports) {
         reports.get("/slow", fn(Request req) {
-            while (Tasks::sleep(20)) {}
+            while (Tasks::sleep(20)) { }
             return say("late");
         }, timeout: 1);
         reports.get("/quick", fn(Request req) => say(req.id()), timeout: 0);
@@ -86,7 +86,7 @@ fn middlewareCanStopARequest(): void {
     App app = new App();
     app.group("/staff", fn(Group staff) {
         staff.use(fn(Request req, Next next): Result<Response, Error> {
-            if (req.header("X-Key") != "k") { return Ok(Response::redirect("/login")); }
+            if (req.header("X-Key") != "k") { return Response::redirect("/login"); }
             return next.run(req);
         });
         staff.get("/", fn(Request req) => say("in"));

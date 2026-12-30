@@ -90,7 +90,7 @@ fn aRelayJoinsTwoServers(): Result<void> {
     // What a relay's servers listen on; each message goes to all of them, the one that sent it included.
     Channel<string> one = new Channel<string>(10);
     Channel<string> two = new Channel<string>(10);
-    fn(string): Result<void> toBoth = fn(string message) {
+    shared fn(string): Result<void> toBoth = fn(string message) {
         try one.send(message);
         try two.send(message);
         return Ok();

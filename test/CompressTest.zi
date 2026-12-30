@@ -1,0 +1,107 @@
+import App;
+import Std.Encoding.Gzip;
+import Std.Http.{Request, Response};
+import Std.Io.{Directory, File};
+import Std.Test.assertEquals;
+
+fn ask(App app, string path, string headers): Response {
+    List<string> names = [];
+    List<string> values = [];
+    foreach (headers.split("|") as line) {
+        List<string> parts = line.split("=>");
+        if (parts.length() < 2) { continue; }
+        names.push(parts.get(0));
+        values.push(parts.get(1));
+    }
+    return app.answer(new Request("GET", path, "", names, values, new Bytes(0)));
+}
+
+// How it was sent, and what a browser makes of it: gzip W/"a" Accept-Encoding 5000
+fn seen(Response r): string {
+    string kind = r.header("Content-Encoding") ?? "plain";
+    var Bytes body = r.bodyBytes();
+    if (kind == "gzip") { match (Gzip::expand(body, 1000000)) { Ok(b) => { body = b; } Err(e) => { return e.message(); } } }
+    return "${kind} ${r.header("ETag") ?? "-"} ${r.header("Vary") ?? "-"} ${body.length()}";
+}
+
+@Test
+fn answersAreCompressedWhereItHelps(): void {
+    App app = new App();
+    app.compress();
+    string long = "word ".repeat(1000);
+    app.get("/long", fn(Request req) => Ok(Response::text(long)));
+    app.get("/short", fn(Request req) => Ok(Response::text("word")));
+    app.get("/picture", fn(Request req) => new Response(200, Bytes::of(long)).withHeader("Content-Type", "image/png"));
+    app.get("/packed", fn(Request req) => Response::text(long).withHeader("Content-Encoding", "br"));
+    app.get("/part", fn(Request req) => Ok(Response::text(long).withStatus(206)));
+    app.get("/as-it-is", fn(Request req) => Response::text(long).withHeader("Cache-Control", "no-transform"));
+    app.get("/tagged", fn(Request req) {
+        Response r = try Response::text(long).withHeader("ETag", "\"a\"");
+        return r.withHeader("Vary", "Origin");
+    });
+    app.get("/problem", fn(Request req) => Ok(Response::text(long).withStatus(422)));
+
+    assertEquals("gzip - Accept-Encoding 5000", seen(ask(app, "/long", "Accept-Encoding=>gzip, deflate, br")));
+    assertEquals("plain - Accept-Encoding 5000", seen(ask(app, "/long", "")));
+    assertEquals("plain - - 4", seen(ask(app, "/short", "Accept-Encoding=>gzip")));
+    assertEquals("plain - - 5000", seen(ask(app, "/picture", "Accept-Encoding=>gzip")));
+    assertEquals("br - - 5000", seen(ask(app, "/packed", "Accept-Encoding=>gzip")));
+    assertEquals("plain - - 5000", seen(ask(app, "/part", "Accept-Encoding=>gzip")));
+    assertEquals("plain - - 5000", seen(ask(app, "/as-it-is", "Accept-Encoding=>gzip")));
+    assertEquals("gzip W/\"a\" Origin, Accept-Encoding 5000", seen(ask(app, "/tagged", "Accept-Encoding=>gzip")));
+    assertEquals("gzip - Accept-Encoding 5000", seen(ask(app, "/problem", "Accept-Encoding=>GZIP;q=0.5")));
+}
+
+@Test
+fn theBrowserSaysWhatItReads(): void {
+    App app = new App();
+    app.compress();
+    app.get("/", fn(Request req) => Ok(Response::text("word ".repeat(1000))));
+    foreach (["gzip", "br, gzip;q=0.001", "*", "gzip ; q=1.0", "*;q=0, gzip"] as yes) {
+        assertEquals("gzip", ask(app, "/", "Accept-Encoding=>" + yes).header("Content-Encoding") ?? "plain");
+    }
+    foreach (["", "br", "gzip;q=0", "gzip; q=0.000, *", "identity", "*;q=0", "notgzip"] as no) {
+        assertEquals("plain", ask(app, "/", "Accept-Encoding=>" + no).header("Content-Encoding") ?? "plain");
+    }
+    // The size of a visitor's own page must tell another site nothing.
+    assertEquals("plain", ask(app, "/", "Accept-Encoding=>gzip|Cookie=>id=1|Sec-Fetch-Site=>cross-site").header("Content-Encoding") ?? "plain");
+    assertEquals("gzip", ask(app, "/", "Accept-Encoding=>gzip|Cookie=>id=1|Sec-Fetch-Site=>same-origin").header("Content-Encoding") ?? "plain");
+    assertEquals("gzip", ask(app, "/", "Accept-Encoding=>gzip|Sec-Fetch-Site=>cross-site").header("Content-Encoding") ?? "plain");
+}
+
+@Test
+fn filesAreCompressedOnceUntilTheyChange(): Result<void> {
+    match (Directory::remove("compress-test", true)) { Ok => { } Err(e) => { } }
+    try Directory::make("compress-test", true);
+    try File::writeText("compress-test/site.css", "p { margin: 0 }\n".repeat(200));
+    try File::writeText("compress-test/small.css", "p{}");
+    App app = new App();
+    app.files("/assets", "compress-test");
+    app.compress();
+
+    Response first = ask(app, "/assets/site.css", "Accept-Encoding=>gzip");
+    Response plain = ask(app, "/assets/site.css", "");
+    string tag = plain.header("ETag") ?? "";
+    assertEquals("gzip W/${tag} Accept-Encoding 3200", seen(first));
+    assertEquals("plain ${tag} Accept-Encoding 3200", seen(plain));
+    assertEquals("gzip W/${tag} Accept-Encoding 3200", seen(ask(app, "/assets/site.css", "Accept-Encoding=>gzip")));
+    assertEquals("nosniff", first.header("X-Content-Type-Options") ?? "");
+    assertEquals("plain", ask(app, "/assets/small.css", "Accept-Encoding=>gzip").header("Content-Encoding") ?? "plain");
+
+    Response known = ask(app, "/assets/site.css", "Accept-Encoding=>gzip|If-None-Match=>W/" + tag);
+    assertEquals(304, known.statusCode());
+    assertEquals("Accept-Encoding", known.header("Vary") ?? "");
+
+    try File::writeText("compress-test/site.css", "a { color: red }\n".repeat(300));
+    assertEquals("5100", seen(ask(app, "/assets/site.css", "Accept-Encoding=>gzip")).split(" ").get(3));
+    assertEquals(200, ask(app, "/assets/site.css", "Accept-Encoding=>gzip|If-None-Match=>W/" + tag).statusCode());
+    try Directory::remove("compress-test", true);
+    return Ok();
+}
+
+@Test
+fn nothingIsCompressedUnasked(): void {
+    App app = new App();
+    app.get("/", fn(Request req) => Ok(Response::text("word ".repeat(1000))));
+    assertEquals("plain - - 5000", seen(ask(app, "/", "Accept-Encoding=>gzip")));
+}

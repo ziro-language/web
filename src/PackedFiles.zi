@@ -1,0 +1,30 @@
+// A compressed file and the tag of what it was made from.
+class PackedFile {
+    public string tag;
+    public FixedBytes content;
+
+    public constructor(this.tag, this.content);
+}
+
+// The files that App.compress keeps in memory once they are compressed, by their path.
+class PackedFiles {
+    // 16 MB; files that no longer fit are compressed each time.
+    static int MOST = 16777216;
+
+    Map<string, PackedFile> files = [:];
+    var int size = 0;
+
+    public fn find(string path, string tag): PackedFile? {
+        PackedFile? found = this.files.get(path);
+        if (found == null) return null;
+        return found.tag == tag ? found : null;
+    }
+
+    public fn put(string path, PackedFile file): void {
+        PackedFile? old = this.files.get(path);
+        int more = file.content.length() - (old == null ? 0 : old.content.length());
+        if (this.size + more > PackedFiles::MOST) return;
+        this.files.set(path, file);
+        this.size += more;
+    }
+}

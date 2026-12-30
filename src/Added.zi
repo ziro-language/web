@@ -1,0 +1,13 @@
+import Std.Http.{Request, Response};
+
+// A route as it was added. Which middleware it gets is known when the app starts (Served).
+class Added {
+    public string method;
+    public string path;
+    public Group group;
+    public shared fn(Request): Result<Response> handler;
+    public int? timeout;
+    public int? memory;
+
+    public constructor(this.method, this.path, this.group, this.handler, this.timeout, this.memory);
+}

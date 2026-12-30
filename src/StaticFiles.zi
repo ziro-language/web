@@ -1,57 +1,95 @@
+import Std.Encoding.Gzip;
 import Std.Http.{Request, Response, Url};
-import Std.Io.{Directory, File, Path};
+import Std.Io.{Directory, File, IoError, Packed, Path};
+import Std.Tasks.Shared;
 import Std.Time.DateTime;
 
 // A folder served over HTTP. A request can name only files under it, and no hidden ones.
 class StaticFiles {
+    public static string PACKS = "web.packs";
+
     string folder;
     int maxAge;
+    Shared<PackedFiles> packed;
+    // Whether the folder is in the program (pack in zi.toml) and not on disk.
+    bool inside;
 
-    public constructor(string folder, int maxAge) {
+    public constructor(string folder, int maxAge, Shared<PackedFiles> packed) {
         this.folder = folder;
         this.maxAge = maxAge;
+        this.packed = packed;
+        this.inside = Packed::holds(folder);
     }
 
-    public fn answer(Request request, string path): Response {
+    public fn answer(Request request, string path): Result<Response> {
         var string file = this.folder;
         foreach (path.split("/") as part) {
             if (part == "") { continue; }
-            if (!StaticFiles::isPlain(part)) { return Response::status(404); }
+            if (!StaticFiles::isPlain(part)) { return Ok(Response::status(404)); }
             file = Path::join(file, part);
         }
-        if (Directory::exists(file)) {
+        if (this.inside ? Packed::holds(file) : Directory::exists(file)) {
             // The page's relative links count from the folder only when the address ends with a slash.
             if (!request.path().endsWith("/")) { return Response::redirect(StaticFiles::withSlash(request.path()), 301); }
             file = Path::join(file, "index.html");
         }
-        if (!File::isFile(file)) { return Response::status(404); }
+        if (this.inside) {
+            string? tag = Packed::tag(file);
+            return tag == null ? Ok(Response::status(404)) : this.send(request, file, "\"${tag}\"");
+        }
+        if (!File::isFile(file)) { return Ok(Response::status(404)); }
         match (File::modified(file)) {
-            Ok(when) => { return this.send(request, file, when); },
-            Err(e) => { return Response::status(404); },
+            Ok(when) => {
+                match (File::size(file)) {
+                    Ok(size) => { return this.send(request, file, "\"${size.toHex()}-${when.timestamp().toHex()}-${when.nanosecond().toHex()}\""); }
+                    Err(e) => { return Ok(Response::status(404)); }
+                }
+            },
+            Err(e) => { return Ok(Response::status(404)); },
         };
     }
 
-    fn send(Request request, string file, DateTime when): Response {
-        match (File::size(file)) {
+    fn sizeOf(string file): Result<int, IoError> => this.inside ? Packed::size(file) : File::size(file);
+
+    fn send(Request request, string file, string tag): Result<Response> {
+        match (this.sizeOf(file)) {
             Ok(size) => {
-                string tag = "\"${size.toHex()}-${when.timestamp().toHex()}-${when.nanosecond().toHex()}\"";
-                if (StaticFiles::has(request.header("If-None-Match") ?? "", tag)) { return this.marked(new Response(304, new Bytes(0)), tag); }
-                match (File::readBytes(file)) {
+                string type = StaticFiles::typeOf(file);
+                // Served leaves this note when the app compresses.
+                bool packs = request.kept(StaticFiles::PACKS) != null && size >= Packing::LEAST && Packing::shrinks(type);
+                bool small = packs && Packing::wanted(request);
+                string own = small ? "W/" + tag : tag;
+                if (StaticFiles::has(request.header("If-None-Match") ?? "", tag)) { return this.marked(new Response(304, new Bytes(0)), own, packs); }
+                if (small) {
+                    PackedFile? ready = this.packed.use(fn(PackedFiles all) => all.find(file, tag));
+                    if (ready != null) { return this.whole(type, own, ready.content.toBytes(), true, true); }
+                }
+                match (this.inside ? Packed::read(file) : File::readBytes(file)) {
                     Ok(content) => {
-                        Response found = new Response(200, content).withHeader("Content-Type", StaticFiles::typeOf(file));
-                        return this.marked(found, tag).withHeader("X-Content-Type-Options", "nosniff");
+                        if (!small) { return this.whole(type, own, content, packs, false); }
+                        PackedFile made = new PackedFile(tag, Gzip::compress(content).fixed());
+                        // Written to while it was read: what is kept must belong to the tag.
+                        if (content.length() == size) { this.packed.update(fn(PackedFiles all): void { all.put(file, made); }); }
+                        return this.whole(type, own, made.content.toBytes(), true, true);
                     },
-                    Err(e) => { return Response::status(404); },
+                    Err(e) => { return Ok(Response::status(404)); },
                 };
             },
-            Err(e) => { return Response::status(404); },
+            Err(e) => { return Ok(Response::status(404)); },
         };
     }
 
-    fn marked(Response response, string tag): Response {
+    fn whole(string type, string tag, Bytes content, bool packs, bool small): Result<Response> {
+        Response found = try this.marked(new Response(200, content), tag, packs);
+        if (small) { try found.withHeader("Content-Encoding", "gzip"); }
+        return (try found.withHeader("Content-Type", type)).withHeader("X-Content-Type-Options", "nosniff");
+    }
+
+    fn marked(Response response, string tag, bool packs): Result<Response> {
+        if (packs) { try Packing::vary(response); }
         var string keep = "no-cache";
         if (this.maxAge > 0) { keep = "max-age=" + this.maxAge.toString(); }
-        return response.withHeader("ETag", tag).withHeader("Cache-Control", keep);
+        return (try response.withHeader("ETag", tag)).withHeader("Cache-Control", keep);
     }
 
     // If-None-Match is * or a list of tags, some perhaps marked weak (W/).

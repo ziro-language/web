@@ -1,6 +1,6 @@
 import Std.Http.{Request, Response};
 import Std.Log.Log;
-import Std.Tasks.Channel;
+import Std.Tasks.Shared;
 import Std.Time.Clock;
 
 /// Limits how many requests a client may make: past that it gets 429 with how long to wait.
@@ -22,56 +22,52 @@ public class RateLimit {
     int period;
     int each;
     int seconds;
-    var fn(Request): string key = fn(Request req) => req.address();
+    shared fn(Request): string key;
     // Counts somewhere else: a client, the count and the seconds give the seconds to wait.
-    var fn(string, int, int): Result<int> shared = fn(string client, int count, int seconds) => Ok(0);
-    var bool isShared = false;
-    // For each client, the moment its whole count is free again.
-    Map<string, int> free = new Map<string, int>();
-    Channel<bool> lock = new Channel<bool>(1);
-    var int sinceSweep = 0;
+    shared fn(string, int, int): Result<int> elsewhere;
+    bool isElsewhere;
+    Shared<RateTable> table = new Shared<RateTable>(new RateTable());
 
-    constructor(int count, int seconds) {
+    constructor(int count, int seconds, shared fn(Request): string key, shared fn(string, int, int): Result<int> elsewhere, bool isElsewhere) {
         if (count < 1) { Panic::fail("web: a rate limit must allow at least one request"); }
         this.count = count;
         this.seconds = seconds;
         this.period = seconds * 1000000000;
         this.each = this.period / count;
-        match (this.lock.send(true)) { Ok => {}, Err(ignored) => {}, };
+        this.key = key;
+        this.elsewhere = elsewhere;
+        this.isElsewhere = isElsewhere;
     }
 
-    public static fn perSecond(int count): RateLimit { return new RateLimit(count, 1); }
-    public static fn perMinute(int count): RateLimit { return new RateLimit(count, 60); }
-    public static fn perHour(int count): RateLimit { return new RateLimit(count, 3600); }
+    public static fn perSecond(int count): RateLimit { return RateLimit::over(count, 1); }
+    public static fn perMinute(int count): RateLimit { return RateLimit::over(count, 60); }
+    public static fn perHour(int count): RateLimit { return RateLimit::over(count, 3600); }
 
     /// What counts as one client, in place of the address: by(fn(Request req) => req.kept("user") ?? req.address()).
     /// Behind a proxy every request has the proxy's address, so use App.behindProxy there.
-    public fn by(fn(Request): string key): RateLimit {
-        this.key = key;
-        return this;
+    public fn by(shared fn(Request): string key): RateLimit {
+        return new RateLimit(this.count, this.seconds, key, this.elsewhere, this.isElsewhere);
     }
 
     /// Keeps the counts outside this program, so that several servers count together: countedBy(redis.limit), with the
     /// package redis. The function gets the client, the count and the seconds, and gives how many seconds the client must
     /// wait, or 0. When it fails, this server counts by itself and says so in the log.
-    public fn countedBy(fn(string, int, int): Result<int> counter): RateLimit {
-        this.shared = counter;
-        this.isShared = true;
-        return this;
+    public fn countedBy(shared fn(string, int, int): Result<int> counter): RateLimit {
+        return new RateLimit(this.count, this.seconds, this.key, counter, true);
     }
 
-    public fn middleware(): fn(Request, Next): Result<Response> {
+    public fn middleware(): shared fn(Request, Next): Result<Response> {
         return fn(Request req, Next next) {
             int wait = this.waitOf(this.key(req));
             if (wait == 0) { return next.run(req); }
-            return Ok(Response::status(429).withHeader("Retry-After", wait.toString()));
+            return Response::status(429).withHeader("Retry-After", wait.toString());
         };
     }
 
     // The seconds the client must wait, 0 when it may go on.
     fn waitOf(string client): int {
-        if (this.isShared) {
-            match (this.shared(client, this.count, this.seconds)) {
+        if (this.isElsewhere) {
+            match (this.elsewhere(client, this.count, this.seconds)) {
                 Ok(wait) => { return wait; }
                 Err(e) => { Log::warn("the rate limit counts in this program alone", ["error": e.message()]); }
             }
@@ -80,25 +76,14 @@ public class RateLimit {
     }
 
     /// Counts one request of the client at the time (nanoseconds): 0 when it may go on, else how long until it may.
+    // How long the client must wait, in nanoseconds; 0 when it may go on, which counts.
     internal fn take(string client, int now): int {
-        bool? token = this.lock.receive();
-        var int until = this.free.get(client) ?? now;
-        if (until < now) { until = now; }
-        int wait = until + this.each - now - this.period;
-        if (wait <= 0) { this.free.set(client, until + this.each); }
-        this.sweep(now);
-        match (this.lock.send(true)) { Ok => {}, Err(ignored) => {}, };
-        if (wait > 0) { return wait; }
-        return 0;
+        int each = this.each;
+        int period = this.period;
+        return this.table.use(fn(RateTable table) => table.take(client, now, each, period));
     }
 
-    // Forgets the clients whose whole count is free, now and then.
-    fn sweep(int now): void {
-        this.sinceSweep++;
-        if (this.sinceSweep < 1000 || this.sinceSweep < this.free.length()) { return; }
-        this.sinceSweep = 0;
-        foreach (this.free.keys() as client) {
-            if ((this.free.get(client) ?? 0) <= now) { this.free.remove(client); }
-        }
+    static fn over(int count, int seconds): RateLimit {
+        return new RateLimit(count, seconds, fn(Request req) => req.address(), fn(string client, int count, int seconds) => Ok(0), false);
     }
 }

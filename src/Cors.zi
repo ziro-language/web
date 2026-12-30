@@ -10,7 +10,7 @@ import Std.Http.{Request, Response};
 /// });
 /// ```
 public class Cors {
-    List<string> origins;
+    FixedList<string> origins;
     bool any;
     bool credentials;
     string methods;
@@ -21,7 +21,7 @@ public class Cors {
     /// visitor's cookies too, which needs the sites named. headers are the request headers a script may set. maxAge is
     /// how many seconds a browser remembers the answer to its question before the real request.
     public constructor(List<string> origins, bool credentials = false, string methods = "GET, POST, PUT, PATCH, DELETE", string headers = "Content-Type, Authorization", int maxAge = 600) {
-        this.origins = origins;
+        this.origins = origins.fixed();
         this.any = origins.contains("*");
         if (this.any && credentials) { Panic::fail("web: Cors with credentials needs the sites named; \"*\" would let every site act as your visitors"); }
         this.credentials = credentials;
@@ -30,28 +30,29 @@ public class Cors {
         this.maxAge = maxAge;
     }
 
-    public fn middleware(): fn(Request, Next): Result<Response> { return this.answer; }
+    public fn middleware(): shared fn(Request, Next): Result<Response> { return this.answer; }
 
     fn answer(Request req, Next next): Result<Response> {
         string? origin = req.header("Origin");
         bool asks = req.method() == "OPTIONS" && req.header("Access-Control-Request-Method") != null;
         var Response response = Response::text("").withStatus(204);
         if (!asks) { response = try next.run(req); }
-        if (!this.any) { Cors::vary(response); }
+        if (!this.any) { try Cors::vary(response); }
         if (origin == null || (!this.any && !this.origins.contains(origin))) { return Ok(response); }
-        if (this.any) { response.withHeader("Access-Control-Allow-Origin", "*"); } else { response.withHeader("Access-Control-Allow-Origin", origin); }
-        if (this.credentials) { response.withHeader("Access-Control-Allow-Credentials", "true"); }
+        if (this.any) { try response.withHeader("Access-Control-Allow-Origin", "*"); } else { try response.withHeader("Access-Control-Allow-Origin", origin); }
+        if (this.credentials) { try response.withHeader("Access-Control-Allow-Credentials", "true"); }
         if (asks) {
-            response.withHeader("Access-Control-Allow-Methods", this.methods);
-            response.withHeader("Access-Control-Allow-Headers", this.headers);
-            response.withHeader("Access-Control-Max-Age", this.maxAge.toString());
+            try response.withHeader("Access-Control-Allow-Methods", this.methods);
+            try response.withHeader("Access-Control-Allow-Headers", this.headers);
+            try response.withHeader("Access-Control-Max-Age", this.maxAge.toString());
         }
         return Ok(response);
     }
 
     // Caches must keep the answers for different sites apart.
-    static fn vary(Response response): void {
+    static fn vary(Response response): Result<void> {
         string? have = response.header("Vary");
-        if (have == null) { response.withHeader("Vary", "Origin"); } else { response.withHeader("Vary", have + ", Origin"); }
+        if (have == null) { try response.withHeader("Vary", "Origin"); } else { try response.withHeader("Vary", have + ", Origin"); }
+        return Ok();
     }
 }

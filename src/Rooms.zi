@@ -2,7 +2,7 @@ import Std.Http.WebSocket;
 import Std.Json.Json;
 import Std.Log.Log;
 import Std.Math.Uuid;
-import Std.Tasks.{Borrowed, Channel, Pool};
+import Std.Tasks.{Channel, Shared};
 
 /// WebSockets in named rooms, to send one message to everyone in a room.
 ///
@@ -14,7 +14,7 @@ import Std.Tasks.{Borrowed, Channel, Pool};
 /// });
 /// app.post("/orders/:id/ship", fn(Request req) {
 ///     rooms.send("order:" + (req.param("id") ?? ""), "shipped");
-///     return Ok(Response::redirect("/orders"));
+///     return Response::redirect("/orders");
 /// });
 /// ```
 ///
@@ -26,30 +26,31 @@ public class Rooms {
     string name;
     // This server among the others, whose messages it gets back too.
     string server = Uuid::v4();
-    // One task at a time has the table.
-    Pool<RoomTable> table = new Pool<RoomTable>(fn() => Ok(new RoomTable()), 1);
+    Shared<RoomTable> table = new Shared<RoomTable>(new RoomTable());
+    // Sends a message to the other servers.
+    Shared<shared fn(string): Result<void>> publish = new Shared<shared fn(string): Result<void>>(fn(string text) => Ok());
 
     /// The name is the channel that sharedBy uses. Two sets of rooms that are shared need two names.
     public constructor(string name = "rooms") { this.name = name; }
 
     /// Puts the socket in a room. An Err when the socket has already closed.
     public fn join(string room, WebSocket ws): Result<void> {
-        var bool isNew = false;
-        using (Borrowed<RoomTable> b = this.open()) isNew = b.item.add(room, ws);
+        bool isNew = this.table.use(fn(RoomTable t) => t.add(room, ws));
         if (isNew) ws.whenClosed(fn() { this.forget(ws); });
         return Ok();
     }
 
     /// Takes the socket out of a room; it stays open.
     public fn leave(string room, WebSocket ws): void {
-        using (Borrowed<RoomTable> b = this.open()) b.item.remove(room, ws);
+        this.table.update(fn(RoomTable t): void { t.remove(room, ws); });
     }
 
     /// Sends a text to everyone in the room, but not to except: often the one it came from.
     public fn send(string room, string text, WebSocket? except = null): void {
         this.deliver(room, text, except);
-        match (this.publisher()("${this.server} ${room.byteLength()} ${room}${text}")) {
-            Ok => {}
+        shared fn(string): Result<void> publish = this.publish.get();
+        match (publish("${this.server} ${room.byteLength()} ${room}${text}")) {
+            Ok => { }
             Err(e) => { Log::warn("a message to a room reached this server only", ["room": room, "error": e.message()]); }
         }
     }
@@ -67,10 +68,9 @@ public class Rooms {
     ///
     /// The relay gets the channel's name and a Channel to put the messages of all servers in, and gives the function that
     /// sends one to all of them.
-    public fn sharedBy(fn(string, Channel<string>): fn(string): Result<void> relay): Rooms {
+    public fn sharedBy(fn(string, Channel<string>): shared fn(string): Result<void> relay): Rooms {
         Channel<string> incoming = new Channel<string>(1000);
-        fn(string): Result<void> publish = relay(this.name, incoming);
-        using (Borrowed<RoomTable> b = this.open()) b.item.publish = publish;
+        this.publish.set(relay(this.name, incoming));
         Job listening = spawn this.listen(incoming);
         return this;
     }
@@ -91,33 +91,20 @@ public class Rooms {
                     if (length < 0 || start + length > rest.byteLength()) continue;
                     this.deliver(rest.byteSlice(start, start + length), rest.byteSlice(start + length, rest.byteLength()), null);
                 }
-                Err(ignored) => {}
+                Err(ignored) => { }
             }
         }
     }
 
     fn deliver(string room, string text, WebSocket? except): void {
-        var List<WebSocket> sockets = this.members(room);
+        var List<WebSocket> sockets = this.members(room).toList();
         if (except != null) sockets = sockets.filter(fn(WebSocket ws) => ws.id != except.id);
         WebSocket::sendAll(sockets, text);
     }
 
     fn forget(WebSocket ws): void {
-        using (Borrowed<RoomTable> b = this.open()) b.item.forget(ws);
+        this.table.update(fn(RoomTable t): void { t.forget(ws); });
     }
 
-    fn members(string room): List<WebSocket> {
-        using (Borrowed<RoomTable> b = this.open()) return b.item.of(room);
-    }
-
-    fn publisher(): fn(string): Result<void> {
-        using (Borrowed<RoomTable> b = this.open()) return b.item.publish;
-    }
-
-    fn open(): Borrowed<RoomTable> {
-        match (this.table.borrow()) {
-            Ok(b) => { return b; }
-            Err(e) => { Panic::fail("web: " + e.message()); }
-        }
-    }
+    fn members(string room): FixedList<WebSocket> { return this.table.use(fn(RoomTable t) => t.of(room).fixed()); }
 }

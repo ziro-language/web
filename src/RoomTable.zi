@@ -4,10 +4,8 @@ import Std.Http.WebSocket;
 class RoomTable {
     Map<string, Map<int, WebSocket>> rooms = new Map<string, Map<int, WebSocket>>();
     Map<int, List<string>> joined = new Map<int, List<string>>();
-    // Sends a message to the other servers.
-    public var fn(string): Result<void> publish = fn(string text) => Ok();
 
-    public constructor() {}
+    public constructor() { }
 
     // True for a socket that has not been in any room.
     public fn add(string room, WebSocket ws): bool {

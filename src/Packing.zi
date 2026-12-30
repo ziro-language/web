@@ -1,0 +1,65 @@
+import Std.Encoding.Gzip;
+import Std.Http.{Request, Response};
+
+// When an answer is compressed (App.compress), and how.
+class Packing {
+    // Smaller ones fit into one packet as they are.
+    public static int LEAST = 1000;
+
+    // The answer, compressed when the browser reads that and it helps.
+    public static fn packed(Request request, Response response): Result<Response> {
+        int code = response.statusCode();
+        // Part of a file is a part of its bytes as they are.
+        if (code < 200 || code == 206 || response.bodyBytes().length() < Packing::LEAST || response.header("Content-Encoding") != null) { return Ok(response); }
+        if (!Packing::shrinks(response.header("Content-Type") ?? "")) { return Ok(response); }
+        if ((response.header("Cache-Control") ?? "").toLower().contains("no-transform")) { return Ok(response); }
+        try Packing::vary(response);
+        if (!Packing::wanted(request) || Packing::watched(request)) { return Ok(response); }
+        Bytes small = Gzip::compress(response.bodyBytes());
+        if (small.length() >= response.bodyBytes().length()) { return Ok(response); }
+        string? tag = response.header("ETag");
+        // It stands for the same content but no longer for the same bytes.
+        if (tag != null) { if (!tag.startsWith("W/")) { try response.withHeader("ETag", "W/" + tag); } }
+        return response.withBody(small).withHeader("Content-Encoding", "gzip");
+    }
+
+    // Whether the browser reads gzip: Accept-Encoding: gzip, deflate, br;q=0.8. A q of 0 is a no.
+    public static fn wanted(Request request): bool {
+        var bool any = false;
+        foreach ((request.header("Accept-Encoding") ?? "").toLower().split(",") as item) {
+            List<string> parts = item.split(";");
+            string name = parts.get(0).trim();
+            if (name != "gzip" && name != "*") { continue; }
+            var bool yes = true;
+            foreach (1..parts.length() as i) {
+                string q = parts.get(i).replace(" ", "");
+                if (q == "q=0" || (q.startsWith("q=0.") && q.byteSlice(4, q.byteLength()).replace("0", "") == "")) { yes = false; }
+            }
+            if (name == "gzip") return yes;
+            any = yes;
+        }
+        return any;
+    }
+
+    // Another site could ask for a visitor's page again and again, each time with a guess in the address, and read from its
+    // size whether the page holds the same: for a request it started and that carries cookies, the size must say nothing.
+    static fn watched(Request request): bool {
+        string site = request.header("Sec-Fetch-Site") ?? "";
+        return (site == "cross-site" || site == "same-site") && request.header("Cookie") != null;
+    }
+
+    // Caches must not give the compressed answer to a browser that cannot read it.
+    public static fn vary(Response response): Result<Response> {
+        string? now = response.header("Vary");
+        if (now == null) return response.withHeader("Vary", "Accept-Encoding");
+        foreach (now.toLower().split(",") as name) { if (name.trim() == "accept-encoding" || name.trim() == "*") { return Ok(response); } }
+        return response.withHeader("Vary", now + ", Accept-Encoding");
+    }
+
+    // Text shrinks; pictures, video and most fonts are compressed already.
+    public static fn shrinks(string type): bool {
+        string t = type.split(";").get(0).trim().toLower();
+        if (t.startsWith("text/") || t.endsWith("+json") || t.endsWith("+xml")) { return true; }
+        return ["application/json", "application/javascript", "application/xml", "application/x-ndjson", "application/wasm", "font/ttf", "font/otf", "image/bmp"].contains(t);
+    }
+}

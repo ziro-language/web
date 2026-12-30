@@ -13,12 +13,12 @@ import Std.Http.{Request, Response};
 ///
 /// So a GET route must never change anything.
 public class Csrf {
-    List<string>? trusted;
+    FixedList<string> trusted;
 
     /// trusted are other sites that may send such requests, each as its origin: "https://admin.example.com".
-    public constructor(List<string>? trusted = null) { this.trusted = trusted; }
+    public constructor(List<string>? trusted = null) { this.trusted = (trusted ?? []).fixed(); }
 
-    public fn middleware(): fn(Request, Next): Result<Response> {
+    public fn middleware(): shared fn(Request, Next): Result<Response> {
         return fn(Request req, Next next) {
             if (this.allows(req)) { return next.run(req); }
             return Ok(Response::text("403 This request came from another site").withStatus(403));
@@ -29,8 +29,7 @@ public class Csrf {
         string method = req.method();
         if (method == "GET" || method == "HEAD" || method == "OPTIONS" || method == "QUERY") { return true; }
         string? origin = req.header("Origin");
-        List<string>? trusted = this.trusted;
-        if (origin != null && trusted != null && trusted.contains(origin)) { return true; }
+        if (origin != null && this.trusted.contains(origin)) { return true; }
         string? site = req.header("Sec-Fetch-Site");
         if (site != null) { return site == "same-origin" || site == "none"; }
         if (origin == null) { return true; }

@@ -49,7 +49,7 @@ fn corsAnswersOnlyTheSitesNamed(): void {
     App app = new App();
     app.group("/api", fn(Group api) {
         api.use(new Cors(["https://app.example.com"], credentials: true).middleware());
-        api.get("/users/:id", fn(Request req) => Ok(Response::text("ok").withHeader("Vary", "Accept")));
+        api.get("/users/:id", fn(Request req) => Response::text("ok").withHeader("Vary", "Accept"));
         api.put("/users/:id", fn(Request req) => Ok(Response::text("ok")));
     });
     app.get("/page", fn(Request req) => Ok(Response::text("ok")));

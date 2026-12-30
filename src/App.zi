@@ -1,8 +1,7 @@
 import Std.Db.NotFound;
-import Std.Http.{HttpLimits, HttpServer, Request, Response, Router};
+import Std.Http.{HttpServer, Request, Response, Router};
 import Std.Log.Log;
 import Std.Tasks.Tasks;
-import Std.Time.Clock;
 import Std.Tls.TlsConfig;
 
 /// A web app: routes, groups of routes, middleware, and what answers when something is missing or fails.
@@ -16,7 +15,7 @@ import Std.Tls.TlsConfig;
 ///     admin.get("/users", listUsers);   // GET /admin/users
 /// });
 /// app.files("/assets", "public");
-/// try app.listen("127.0.0.1", 8080);
+/// try app.listen("127.0.0.1", 3123);
 /// ```
 ///
 /// Middleware given to the app runs for every request, also one no route has; a group's runs for its own routes.
@@ -24,20 +23,24 @@ import Std.Tls.TlsConfig;
 public class App extends Group {
     var int proxies = 0;
     var bool logged = false;
+    var bool packs = false;
+    var shared fn(Request): Result<Response> missing = fn(Request req) => Ok(Response::status(404));
+    // What makes a response of an error.
+    var shared fn(Request, Error): Response failed = App::plainFailure;
 
-    public constructor() { super("", null, new Router(), new Router()); }
+    public constructor() { super("", null, []); }
 
     /// The page for a path no route has, in place of a plain 404. Give it its status:
     /// Ok(Response::html(page).withStatus(404)).
-    public fn notFound(fn(Request): Result<Response> handler): App {
-        this.table.otherwise(fn(Request req) => Ok(this.finished(req, handler(req))));
+    public fn notFound(shared fn(Request): Result<Response> handler): App {
+        this.missing = handler;
         return this;
     }
 
     /// The answer when a handler or middleware returns Err. Without this, an Invalid input gives 422 with its problems
     /// as JSON, a NotFound (a row that is not in the database) gives 404, and any other error is written to the
     /// log and gives a plain 500.
-    public fn onError(fn(Request, Error): Response handler): App {
+    public fn onError(shared fn(Request, Error): Response handler): App {
         this.failed = handler;
         return this;
     }
@@ -56,6 +59,17 @@ public class App extends Group {
         return this;
     }
 
+    /// Compresses what the app sends, for browsers that read gzip, as all of them do: pages, JSON, CSS and scripts take a
+    /// third of the bytes or less and arrive sooner on a slow connection. Answers under 1000 bytes and pictures, which are
+    /// compressed already, go out as they are.
+    ///
+    /// Files served with files() are compressed at the first request and then sent from memory, up to 16 MB in all, until
+    /// they change. When a proxy such as nginx compresses already, leave this out.
+    public fn compress(): App {
+        this.packs = true;
+        return this;
+    }
+
     /// Serves the app until listening fails. "127.0.0.1" takes connections from this computer only, "0.0.0.0" from
     /// anywhere.
     public fn listen(string address, int port): Result<void> { return HttpServer::listen(address, port, this.toRouter()); }
@@ -65,28 +79,31 @@ public class App extends Group {
         return HttpServer::listenTls(address, port, this.toRouter(), tls);
     }
 
-    /// The app as a router, for the HttpServer functions that take limits.
-    public fn toRouter(): Router { return new Router().otherwise(fn(Request req) => Ok(this.answer(req))); }
-
-    /// The response to a request; in tests, the way to ask the app without a server.
-    public fn answer(Request request): Response {
-        if (this.proxies > 0) { this.readProxy(request); }
-        Next all = new Next([this], fn(Request req) => Ok(this.routed(req)));
-        if (!this.logged) return this.finished(request, all.run(request));
-        int from = Clock::nanos();
-        Response response = this.finished(request, all.run(request));
-        // When its time was up, the visitor already has a 503.
-        var int status = response.statusCode();
-        if (Tasks::cancelled()) status = 503;
-        Log::info("${request.method()} ${request.path()} ${status} ${(Clock::nanos() - from) / 1000000} ms");
-        return response;
+    /// The app as a router, for the HttpServer functions that take limits. It has what was added so far.
+    public fn toRouter(): Router {
+        Served app = this.served();
+        return new Router().otherwise(fn(Request req) => Ok(app.answer(req)));
     }
 
-    fn routed(Request request): Response {
-        Response response = Router::answer(this.table, request);
-        if (response.statusCode() != 405 || request.method() != "OPTIONS") { return response; }
-        string allowed = response.header("Allow") ?? "";
-        return Router::answer(this.preflights, request).withHeader("Allow", allowed + ", OPTIONS");
+    /// The response to a request; in tests, the way to ask the app without a server.
+    public fn answer(Request request): Response { return this.served().answer(request); }
+
+    // The app as it is now, for requests: nothing in it changes, so any number of tasks can use it.
+    fn served(): Served {
+        Router table = new Router();
+        Router preflights = new Router();
+        shared fn(Request, Error): Response failed = this.failed;
+        shared fn(Request): Result<Response> missing = this.missing;
+        shared fn(Request): Result<Response> nothing = fn(Request req) => Ok(Response::text("").withStatus(204));
+        foreach (this.routes as r) {
+            FixedList<shared fn(Request, Next): Result<Response>> steps = r.group.allSteps().fixed();
+            shared fn(Request): Result<Response> handler = r.handler;
+            table.route(r.method, r.path, fn(Request req) => Ok(Served::finished(failed, req, new Next(steps, handler).run(req))), r.timeout, r.memory);
+            // What answers a browser's question before a request from another site, for paths with no OPTIONS route.
+            preflights.route("OPTIONS", r.path, fn(Request req) => Ok(Served::finished(failed, req, new Next(steps, nothing).run(req))));
+        }
+        table.otherwise(fn(Request req) => Ok(Served::finished(failed, req, missing(req))));
+        return new Served(table, preflights, this.steps.fixed(), failed, this.proxies, this.logged, this.packs);
     }
 
     internal static fn plainFailure(Request request, Error e): Response {
@@ -95,13 +112,5 @@ public class App extends Group {
         // One that was stopped has its line already.
         if (!Tasks::cancelled()) Log::error(request.method() + " " + request.path(), e);
         return Response::status(500);
-    }
-
-    fn readProxy(Request request): void {
-        List<string> chain = (request.header("X-Forwarded-For") ?? "").split(",");
-        int at = chain.length() - this.proxies;
-        if (at < 0) { return; }
-        string address = chain.get(at).trim();
-        if (address != "") { request.setAddress(address); }
     }
 }

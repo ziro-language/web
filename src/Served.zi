@@ -1,0 +1,54 @@
+import Std.Http.{Request, Response, Router};
+import Std.Log.Log;
+import Std.Tasks.Tasks;
+import Std.Time.Clock;
+
+// An app while it answers requests, made of what was added to it (App.served). Nothing in it changes.
+class Served {
+    Router table;
+    Router preflights;
+    FixedList<shared fn(Request, Next): Result<Response>> steps;
+    shared fn(Request, Error): Response failed;
+    int proxies;
+    bool logged;
+    bool packs;
+
+    public constructor(this.table, this.preflights, this.steps, this.failed, this.proxies, this.logged, this.packs);
+
+    public fn answer(Request request): Response {
+        if (this.proxies > 0) { this.readProxy(request); }
+        if (this.packs) { request.keep(StaticFiles::PACKS, ""); }
+        if (!this.logged) return this.made(request);
+        int from = Clock::nanos();
+        Response response = this.made(request);
+        // When its time was up, the visitor already has a 503.
+        var int status = response.statusCode();
+        if (Tasks::cancelled()) status = 503;
+        Log::info("${request.method()} ${request.path()} ${status} ${(Clock::nanos() - from) / 1000000} ms");
+        return response;
+    }
+
+    fn made(Request request): Response {
+        Response response = Served::finished(this.failed, request, new Next(this.steps, this.routed).run(request));
+        return this.packs ? Served::finished(this.failed, request, Packing::packed(request, response)) : response;
+    }
+
+    public static fn finished(shared fn(Request, Error): Response failed, Request request, Result<Response> result): Response {
+        match (result) { Ok(response) => { return response; } Err(e) => { return failed(request, e); } }
+    }
+
+    fn routed(Request request): Result<Response> {
+        Response response = Router::answer(this.table, request);
+        if (response.statusCode() != 405 || request.method() != "OPTIONS") { return Ok(response); }
+        string allowed = response.header("Allow") ?? "";
+        return Router::answer(this.preflights, request).withHeader("Allow", allowed + ", OPTIONS");
+    }
+
+    fn readProxy(Request request): void {
+        List<string> chain = (request.header("X-Forwarded-For") ?? "").split(",");
+        int at = chain.length() - this.proxies;
+        if (at < 0) { return; }
+        string address = chain.get(at).trim();
+        if (address != "") { request.setAddress(address); }
+    }
+}

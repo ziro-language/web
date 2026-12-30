@@ -1,5 +1,4 @@
 import Std.Http.Response;
-import Std.Json.Json;
 
 /// What was wrong with an input: a message for each field that had a problem, and what was sent, to fill the form again.
 ///
@@ -35,9 +34,7 @@ public class Invalid implements Error {
 
     /// The problems as JSON with status 422: {"errors": {"email": "must be an email address"}}.
     public fn response(): Response {
-        Json fields = Json::object();
-        foreach (this.problems.keys() as field) { fields.set(field, Json::string(this.problems.get(field) ?? "")); }
-        return Response::json(Json::object().set("errors", fields)).withStatus(422);
+        return Response::json(["errors": this.problems]).withStatus(422);
     }
 
     public fn message(): string {

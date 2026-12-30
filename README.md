@@ -41,7 +41,7 @@ fn main(): Result<void> {
     });
 
     app.files("/assets", "public");
-    return app.listen("127.0.0.1", 8080);
+    return app.listen("127.0.0.1", 3123);
 }
 ```
 
@@ -58,7 +58,7 @@ A function that gets the request and what comes `next`. It can change the reques
 ```zi
 app.use(fn(Request req, Next next) {
     Response res = try next.run(req);
-    return Ok(res.withHeader("X-Frame-Options", "DENY"));
+    return res.withHeader("X-Frame-Options", "DENY");
 });
 ```
 
@@ -97,7 +97,7 @@ app.socket("/orders/:id", fn(WebSocket ws) {
 app.post("/orders/:id/ship", fn(Request req) {
     string id = req.param("id") ?? "";
     rooms.send("order:" + id, "shipped");
-    return Ok(Response::redirect("/orders/" + id));
+    return Response::redirect("/orders/" + id);
 });
 ```
 
@@ -116,6 +116,14 @@ nginx passes WebSockets on only when told to: `proxy_http_version 1.1;`, `proxy_
 ## Static files
 
 `app.files("/assets", "public")` serves a folder. Browsers check each time whether their copy is still the newest; `maxAge: 31536000` lets them keep it a year, for files whose name changes with their content. Names that start with a dot (`.env`, `.git`) are never sent. Links inside the folder are followed, so do not put one there that leads to something private.
+
+## Compression
+
+`app.compress();` sends pages, JSON, CSS and scripts compressed to browsers that read gzip, as all of them do. They take a third of the bytes or less, which visitors on slow connections notice most. Answers under 1000 bytes and pictures, which are compressed already, go out as they are.
+
+Files of `app.files` are compressed at the first request and then sent from memory, up to 16 MB in all, until they change. An `ETag` of yours arrives with `W/` in front, since the bytes are others while the content is the same. `Cache-Control: no-transform` on an answer keeps it as it is. When nginx in front compresses already, leave the line out.
+
+A visitor's page that another site asked for, with the visitor's cookies, goes out uncompressed: its size could tell that site what is on the page.
 
 ## Protection
 

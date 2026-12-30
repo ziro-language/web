@@ -1,7 +1,7 @@
 import App;
 import Std.Http.{Request, Response};
 import Std.Io.{Directory, File};
-import Std.Test.{assert, assertEquals};
+import Std.Test.assertEquals;
 
 fn fetch(App app, string path, string tag = ""): Response {
     List<string> names = [];
@@ -51,8 +51,8 @@ fn sendsFilesAndNothingElse(): Result<void, Error> {
     assertEquals(200, fetch(app, "/assets/made").statusCode());
 
     foreach (["/assets/none", "/assets/../secret.txt", "/assets/docs/../../secret.txt", "/assets/..\\secret.txt", "/assets/docs/..", "/assets/.env",
-        "/assets/docs/.git/config", "/assets/.", "/assets/C:/Windows/win.ini", "/assets/index.html::$DATA", "/assets/index.html.", "/assets/index.html ",
-        "/assets/NUL", "/assets/com1.txt", "/assets/a\0b"] as path) {
+            "/assets/docs/.git/config", "/assets/.", "/assets/C:/Windows/win.ini", "/assets/index.html::$DATA", "/assets/index.html.", "/assets/index.html ",
+            "/assets/NUL", "/assets/com1.txt", "/assets/a\0b"] as path) {
         assertEquals(404, fetch(app, path).statusCode(), path);
     }
     assertEquals(405, app.answer(new Request("POST", "/assets/index.html", "", [], [], new Bytes(0))).statusCode());
