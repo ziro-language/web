@@ -115,7 +115,7 @@ nginx passes WebSockets on only when told to: `proxy_http_version 1.1;`, `proxy_
 
 ## Static files
 
-`app.files("/assets", "public")` serves a folder. Browsers check each time whether their copy is still the newest; `maxAge: 31536000` lets them keep it a year, for files whose name changes with their content. Names that start with a dot (`.env`, `.git`) are never sent. Links inside the folder are followed, so do not put one there that leads to something private.
+`app.files("/assets", "public")` serves a folder. Browsers check each time whether their copy is still the newest; `maxAge: 31536000` lets them keep it a year, for files whose name changes with their content. Names that start with a dot (`.env`, `.git`) are never sent. Links inside the folder are followed, so do not put one there that leads to something private. Files go out from the disk piece by piece, so they may have any size, and a browser can ask for a part: videos can be wound forward, and a download that broke off goes on where it was.
 
 ## Compression
 

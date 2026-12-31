@@ -64,3 +64,21 @@ fn sendsFilesAndNothingElse(): Result<void, Error> {
     try Directory::remove("static-test", true);
     return Ok();
 }
+
+@Test
+fn sendsThePartThatIsAskedFor(): Result<void, Error> {
+    match (Directory::remove("range-test", true)) { Ok => { }, Err(e) => { }, };
+    try Directory::make("range-test");
+    try File::writeText("range-test/film.mp4", "0123456789");
+    App app = new App();
+    app.files("/films", "range-test");
+    Response whole = fetch(app, "/films/film.mp4");
+    assertEquals("bytes", whole.header("Accept-Ranges") ?? "");
+    Response part = app.answer(new Request("GET", "/films/film.mp4", "", ["Range", "If-Range"], ["bytes=3-5", whole.header("ETag") ?? ""], new Bytes(0)));
+    assertEquals(206, part.statusCode());
+    assertEquals("345", try part.bodyBytes().toString());
+    assertEquals("bytes 3-5/10", part.header("Content-Range") ?? "");
+    assertEquals("no-cache", part.header("Cache-Control") ?? "");
+    try Directory::remove("range-test", true);
+    return Ok();
+}

@@ -1,8 +1,7 @@
 import Std.Encoding.Gzip;
-import Std.Http.{Request, Response, Url};
+import Std.Http.{ContentType, Request, Response, Url};
 import Std.Io.{Directory, File, IoError, Packed, Path};
 import Std.Tasks.Shared;
-import Std.Time.DateTime;
 
 // A folder served over HTTP. A request can name only files under it, and no hidden ones.
 class StaticFiles {
@@ -54,7 +53,7 @@ class StaticFiles {
     fn send(Request request, string file, string tag): Result<Response> {
         match (this.sizeOf(file)) {
             Ok(size) => {
-                string type = StaticFiles::typeOf(file);
+                string type = ContentType::of(file);
                 // Served leaves this note when the app compresses.
                 bool packs = request.kept(StaticFiles::PACKS) != null && size >= Packing::LEAST && Packing::shrinks(type);
                 bool small = packs && Packing::wanted(request);
@@ -64,9 +63,13 @@ class StaticFiles {
                     PackedFile? ready = this.packed.use(fn(PackedFiles all) => all.find(file, tag));
                     if (ready != null) { return this.whole(type, own, ready.content.toBytes(), true, true); }
                 }
+                if (!small && !this.inside) {
+                    // From the disk piece by piece, or the part that is asked for.
+                    return this.marked(try Response::file(request, file), own, packs);
+                }
                 match (this.inside ? Packed::read(file) : File::readBytes(file)) {
                     Ok(content) => {
-                        if (!small) { return this.whole(type, own, content, packs, false); }
+                        if (!small) { return Ok((try this.whole(type, own, content, packs, false)).forRange(request)); }
                         PackedFile made = new PackedFile(tag, Gzip::compress(content).fixed());
                         // Written to while it was read: what is kept must belong to the tag.
                         if (content.length() == size) { this.packed.update(fn(PackedFiles all): void { all.put(file, made); }); }
@@ -126,32 +129,5 @@ class StaticFiles {
         var string out = "/";
         foreach (path.split("/") as part) { if (part != "") { out = out + Url::encode(part) + "/"; } }
         return out;
-    }
-
-    static fn typeOf(string file): string {
-        string e = Path::extension(file).replace(".", "").toLower();
-        if (e == "html" || e == "htm") { return "text/html; charset=utf-8"; }
-        if (e == "css") { return "text/css; charset=utf-8"; }
-        if (e == "js" || e == "mjs") { return "text/javascript; charset=utf-8"; }
-        if (e == "json" || e == "map") { return "application/json"; }
-        if (e == "webmanifest") { return "application/manifest+json"; }
-        if (e == "txt" || e == "md") { return "text/plain; charset=utf-8"; }
-        if (e == "csv") { return "text/csv; charset=utf-8"; }
-        if (e == "xml") { return "application/xml"; }
-        if (e == "svg") { return "image/svg+xml"; }
-        if (e == "png" || e == "gif" || e == "webp" || e == "avif" || e == "bmp") { return "image/" + e; }
-        if (e == "jpg" || e == "jpeg") { return "image/jpeg"; }
-        if (e == "ico") { return "image/x-icon"; }
-        if (e == "woff" || e == "woff2" || e == "ttf" || e == "otf") { return "font/" + e; }
-        if (e == "mp4" || e == "webm") { return "video/" + e; }
-        if (e == "mp3") { return "audio/mpeg"; }
-        if (e == "ogg" || e == "wav") { return "audio/" + e; }
-        if (e == "pdf") { return "application/pdf"; }
-        if (e == "zip") { return "application/zip"; }
-        if (e == "wasm") { return "application/wasm"; }
-        if (e == "docx") { return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"; }
-        if (e == "xlsx") { return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"; }
-        if (e == "pptx") { return "application/vnd.openxmlformats-officedocument.presentationml.presentation"; }
-        return "application/octet-stream";
     }
 }

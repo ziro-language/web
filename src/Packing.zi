@@ -9,8 +9,8 @@ class Packing {
     // The answer, compressed when the browser reads that and it helps.
     public static fn packed(Request request, Response response): Result<Response> {
         int code = response.statusCode();
-        // Part of a file is a part of its bytes as they are.
-        if (code < 200 || code == 206 || response.bodyBytes().length() < Packing::LEAST || response.header("Content-Encoding") != null) { return Ok(response); }
+        // Part of a file is a part of its bytes as they are, and a file (Response::file) may be too large to hold.
+        if (code < 200 || code == 206 || response.isFile() || response.bodyBytes().length() < Packing::LEAST || response.header("Content-Encoding") != null) { return Ok(response); }
         if (!Packing::shrinks(response.header("Content-Type") ?? "")) { return Ok(response); }
         if ((response.header("Cache-Control") ?? "").toLower().contains("no-transform")) { return Ok(response); }
         try Packing::vary(response);
